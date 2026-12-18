@@ -153,7 +153,7 @@ function authView(reason?: string, mode: AuthMode = "signin", emailEnabled = tru
     };
     body.push(
       h("h2", { class: "section-title" }, "Recover your account"),
-      h("p", { class: "muted small" }, "We'll email a code to the address on your account. You'll create a new passkey; old ones stop working and other browsers are signed out. Your laptops keep their phone pairings — this phone may need `ra pair` again."),
+      h("p", { class: "muted small" }, "We'll email a code to the address on your account. You'll create a new passkey; old ones stop working and other browsers are signed out. Your laptops keep their phone pairings. If this phone can't open a laptop afterwards, tap it → Pair this device."),
       h("label", { class: "field" }, "Email", email),
       emailEnabled ? btn : h("p", { class: "error" }, "This relay can't send email yet, so recovery isn't available."),
       h("button", { class: "ghost small", onclick: () => authView(reason, "signin", emailEnabled) }, "Back to sign in")
@@ -438,7 +438,7 @@ async function linkView(code: string) {
               h("h1", {}, "Laptop linked"),
               h("p", {}, "Last step: pair this device with it, so it can open sessions."),
               h("a", { href: `#/m/${r.machineId}` }, h("button", { class: "primary wide" }, "Pair this device")),
-              h("p", { class: "muted small" }, "Or scan the QR code the laptop's terminal shows."),
+              h("p", { class: "muted small" }, "Someone at the laptop approves it (or run ra pair there and scan its QR code)."),
               h("a", { href: "#/" }, "Go to my laptops ›")
             )
           );

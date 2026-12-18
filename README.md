@@ -32,16 +32,21 @@ Phone (web app)  ──►  Relay (your Cloudflare Worker, free)  ◄──  Lap
 
 **2. Each new user (about 2 minutes), with no repo, Node or Homebrew needed:**
 
-1. Open the relay's website, create an account, and tap **+ Add a laptop**.
-2. Copy the personalised command it shows (single use, valid 10 minutes) and paste it into the
+1. Open the relay's website (on your phone or any browser), create an account, and tap
+   **+ Add a laptop**. Name the laptop and this device, then tap **Create install commands**.
+2. Copy the **Quick install** command (single use, valid 10 minutes) and paste it into the
    laptop's Terminal (**macOS or Linux**):
    ```bash
-   curl -fsSL https://ra-relay.<your-subdomain>.workers.dev/install | sh -s -- K7QF2-MXP9A
+   curl -fsSL https://ra-relay.<your-subdomain>.workers.dev/install | sh -s -- K7QF2-MXP9A <pairing-token>
    ```
 3. It downloads the bundle for this machine and checks its SHA-256. It installs into
    `~/.remote-assistant` (no admin password), links the laptop to your account, and starts it in
    the background.
-4. It shows a **pairing QR code**. Scan it with your phone and confirm with your fingerprint. Done.
+4. Keep the website open: it pairs itself with the laptop. Tap **Finish with fingerprint / face**.
+   Done, with no QR code. Add more phones later with **Pair this device** (below).
+
+If the quick install doesn't work on a machine, the same page offers **Install from source**: it
+builds from this repo with the laptop's own Node.js 22+ and tmux (installing them if needed).
 
 The bundle includes its own Node.js and tmux. Updates: **`ra update`**. Health check:
 **`ra doctor`**. Undo everything: **`ra teardown [--purge]`**.
@@ -58,7 +63,8 @@ git clone https://github.com/priyanshuarora595/remote-assistant.git && cd remote
 ```
 
 `ra setup` steps: prerequisites → relay URL → link the laptop (QR + approval on the website) →
-background service → folders & integrations → pair the phone. Use `--yes` to accept defaults and
+background service → folders & integrations → pair a phone (*Pair this device* on the website,
+approved on the laptop; or a QR code). Use `--yes` to accept defaults and
 `--no-service` to run the daemon yourself.
 </details>
 
@@ -154,9 +160,10 @@ Restart the daemon after editing: `ra service restart`.
 
 ```bash
 npm run build          # daemon/CLI (tsc) + phone app (vite → relay/public)
-npm test               # crypto, integrations, core (sessions, launch rules, conversations)
+npm test               # crypto, integrations, core (sessions, launch rules, conversations), re-link safety
 npm run test:browser   # headless Chrome against a local relay: full flow + accounts (sign-up, recovery, deletion, limits)
 npm run test:install   # the one-line installer end to end on macOS + Linux (Docker); build bundles first
+node test/install-source-e2e.mjs   # the build-from-source installer, macOS + Linux (Docker)
 npm run relay:dev      # local relay + phone app on http://localhost:8787
 npm run relay:deploy   # deploy the relay (Cloudflare)
 ```
@@ -165,7 +172,7 @@ Layout:
 - `src/cli.ts`: the `ra` command.
 - `src/setup.ts`: setup, doctor and teardown.
 - `src/server/`: the daemon (admin socket, session status, audit log).
-- `src/cloud/`: relay connector, pairing and linking.
+- `src/cloud/`: relay connector, pairing (QR, install token, approval on the laptop) and linking.
 - `src/shared/e2e.ts`: end-to-end encryption.
 - `src/launch.ts`, `src/projects.ts`: starting sessions and allowed folders.
 - `src/conversations.ts`: Claude conversation discovery.

@@ -59,16 +59,17 @@ needs no card.
      Cloudflare issues its certificate. Just wait.
    - If an action says *SESSION_SECRET is not configured*, repeat the `secret put` line.
 
-Then on each laptop run `ra setup` and give it this URL.
+Then add laptops from the website (**+ Add a laptop**), or run `ra setup` on a laptop and give it this URL.
 
 ### Releases and the one-line installer
 
 The relay serves the installer at `/install`. It downloads bundles from the **GitHub Releases** of
 the repo set in `relay/wrangler.jsonc` (`"vars": { "RA_RELEASE_REPO": "owner/repo" }`). To publish
-a release, push a version tag:
+a release, bump the version and push a matching tag:
 
 ```bash
-git tag v0.1.0 && git push origin v0.1.0
+npm version 0.3.0 --no-git-tag-version && git commit -am "Release 0.3.0"
+git tag v0.3.0 && git push origin main v0.3.0
 ```
 
 `.github/workflows/release.yml` then builds four bundles (macOS Apple Silicon and Intel, Linux x64
@@ -156,7 +157,7 @@ Phone (web app)  ──wss──►  Relay (Worker + Durable Objects)  ◄──
 | read terminal output, typed input or Claude conversations | **no**: AES-256-GCM keys come from ECDH between the phone's and laptop's keys |
 | pair a new phone with your laptop | **no**: pairing needs either a one-time secret the relay never sees (the QR's `#fragment`, or the token your browser added to the install command), or **approval at the laptop** after checking a 6-digit code. That code is derived from both devices' keys with a commit-reveal exchange, so a relay that swaps in its own keys makes the two screens show different codes (a 1-in-a-million guess per try, and the laptop allows 6 requests an hour) |
 | grant typing, start sessions, or resume conversations | **no**: the laptop itself verifies a passkey check first |
-| impersonate your laptop to your phone | **no**: the phone pins the laptop's key from the QR |
+| impersonate your laptop to your phone | **no**: the phone pins the laptop's key at pairing (from the QR, from a reply authenticated by the install token, or checked by the 6-digit code) |
 | block or delay traffic | yes (detected, not preventable) |
 
 The laptop also keeps its own protections:
@@ -206,7 +207,7 @@ Cloudflare's pricing page before inviting many people.
 - [ ] **Multiple devices per account:** add a second passkey from a signed-in device (e.g. a laptop
       browser and a phone, or an iPhone and an Android phone). Passkeys already sync within one
       ecosystem (Google / iCloud).
-- [ ] Remove a single laptop from the account in the UI
+- [x] Remove, rename and re-pair laptops from the website; re-linking without duplicates
 - [ ] Web Push notifications (payload without terminal content)
 - [ ] Terms, privacy policy, a security contact
 - [ ] Native mobile app

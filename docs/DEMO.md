@@ -48,5 +48,5 @@ end-to-end encrypted relay.
 ```bash
 ra ls                 # see what's running
 ra kill <name>        # end demo sessions (or End on the phone)
-ra devices            # remove any borrowed phone: ra revoke <id>
+ra devices            # remove any borrowed phone: ra revoke <id> (or on that phone: Laptop settings → Unpair)
 ```

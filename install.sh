@@ -9,7 +9,7 @@ bold=$'\e[1m'; red=$'\e[31m'; green=$'\e[32m'; dim=$'\e[2m'; off=$'\e[0m'
 step() { printf '\n%s==>%s %s\n' "$bold" "$off" "$1"; }
 die()  { printf '%s✗ %s%s\n' "$red" "$1" "$off" >&2; exit 1; }
 
-[[ "$(uname)" == "Darwin" ]] || echo "${dim}Note: only macOS is fully automated (launchd service).${off}"
+case "$(uname)" in Darwin|Linux) ;; *) echo "${dim}Note: only macOS (launchd) and Linux (systemd) are supported; Windows is planned.${off}" ;; esac
 
 step "Checking Node.js"
 if ! command -v node >/dev/null || (( $(node -p 'process.versions.node.split(".")[0]') < 22 )); then
