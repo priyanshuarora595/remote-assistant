@@ -16,7 +16,9 @@
     "relay:dev": "npm run build:web && cd relay && npx wrangler dev",
     "relay:deploy": "npm run build:web && cd relay && npx wrangler deploy",
     "test:browser": "npm run build && node test/cloud-e2e.mjs && node test/account-e2e.mjs && node test/smtp-e2e.mjs",
-    "build:web": "vite build"
+    "build:web": "vite build",
+    "build:bundles": "npm run build:server && scripts/build-tmux.sh darwin-arm64 build/tmux-darwin-arm64 && scripts/build-bundle.sh darwin-arm64 && scripts/build-tmux-linux.sh arm64 build/tmux-linux-arm64 && scripts/build-bundle.sh linux-arm64",
+    "test:install": "node test/install-e2e.mjs"
   },
   "engines": {
     "node": ">=22"

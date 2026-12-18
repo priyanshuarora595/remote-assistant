@@ -284,14 +284,7 @@ async function machinesView(me: Me) {
       ),
       !me.user!.email && h("a", { href: "#/account", class: "card status-waiting", style: "display:block;margin-bottom:10px" }, h("strong", {}, "Add a recovery email"), h("div", { class: "muted small" }, "Without one, losing your passkey means losing the account.")),
       h("div", { class: "list" }, ...(cards.length ? cards : [h("div", { class: "empty" }, h("p", {}, "No laptops linked yet."))])),
-      h(
-        "div",
-        { class: "card", style: "margin-top:14px" },
-        h("strong", {}, "Link a laptop"),
-        h("p", { class: "muted small" }, "On the laptop (with remote-assistant installed), run:"),
-        h("pre", { class: "preview" }, `ra cloud login ${origin}`),
-        h("p", { class: "muted small" }, "then approve the code here, and pair this phone with: ra pair")
-      ),
+      h("a", { href: "#/add", style: "display:block; margin-top:14px" }, h("button", { class: "primary wide" }, "+ Add a laptop")),
       h("footer", { class: "muted small foot" }, `Signed in as ${me.user!.username}`)
     )
   );
@@ -523,6 +516,140 @@ function renderSessions(list: HTMLElement, machineId: string, sessions: Session[
 }
 
 // ---------------------------------------------------------------------------
+// Add a laptop: a one-line, pre-approved install command
+// ---------------------------------------------------------------------------
+function addLaptopView(me: Me) {
+  const known = new Set((me.machines ?? []).map((m) => m.id));
+  const expiry = h("p", { class: "muted small" });
+  const status = h("div", { class: "card", style: "margin-top:14px" }, h("p", { class: "muted" }, "Waiting for your laptop…"));
+  const again = h("button", { class: "ghost small" }, "New code");
+  let expiresAt = 0;
+  let timer = 0;
+  let tick = 0;
+  let stopped = false;
+
+  /** One install option: what it is, who it's for, and its command with a Copy button. */
+  const option = (o: { id: string; badge: string; title: string; lead: string; facts: string[]; copyLabel: string }) => {
+    const box = h("pre", { class: "preview cmd" }, "Creating your command…");
+    const copy = h("button", { class: o.id === "quick" ? "primary wide" : "wide" }, o.copyLabel);
+    let text = "";
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        copy.textContent = "Copied ✓ — paste it in the laptop's Terminal";
+      } catch {
+        // Clipboard blocked: select the text so it can be copied by hand.
+        const range = document.createRange();
+        range.selectNodeContents(box);
+        getSelection()?.removeAllRanges();
+        getSelection()?.addRange(range);
+        copy.textContent = "Select and copy the text above";
+      }
+    };
+    const card = h(
+      "div",
+      { class: `card install-option install-${o.id}` },
+      h("span", { class: "chip" }, o.badge),
+      h("h2", { class: "section-title", style: "margin:8px 0 4px" }, o.title),
+      h("p", { class: "muted small", style: "margin:0 0 8px" }, o.lead),
+      h("ul", { class: "small", style: "padding-left:20px; margin:0 0 10px; line-height:1.6" }, ...o.facts.map((f) => h("li", {}, f))),
+      box,
+      copy
+    );
+    return { card, set: (cmd: string) => ((text = cmd), (box.textContent = cmd), (copy.disabled = false)), fail: (e: unknown) => box.replaceChildren(errorBox(e)), copy };
+  };
+
+  const quick = option({
+    id: "quick",
+    badge: "Recommended",
+    title: "Quick install",
+    lead: "Downloads a ready-made package for your laptop. Nothing else needs to be installed.",
+    facts: ["About 1 minute", "No admin password", "Includes everything it needs (Node.js, tmux)", "Checks the download's checksum before installing"],
+    copyLabel: "Copy quick install command",
+  });
+  const source = option({
+    id: "source",
+    badge: "If quick install doesn't work",
+    title: "Install from source",
+    lead: "Builds the app on your laptop using its own tools. Use this if the quick install fails or your laptop isn't supported by it.",
+    facts: [
+      "A few minutes (it compiles)",
+      "May ask for your password, to install tmux (and compilers on Linux)",
+      "Uses your Node.js 22+ and tmux if you have them",
+      "Needs Homebrew on macOS if tmux is missing",
+    ],
+    copyLabel: "Copy source install command",
+  });
+
+  const create = async () => {
+    quick.copy.disabled = source.copy.disabled = true;
+    try {
+      const r = await api<{ code: string; command: string; sourceCommand: string; expiresInSeconds: number }>("/api/link/invite", {});
+      quick.set(r.command);
+      source.set(r.sourceCommand);
+      quick.copy.textContent = "Copy quick install command";
+      source.copy.textContent = "Copy source install command";
+      expiresAt = Date.now() + r.expiresInSeconds * 1000;
+      countdown();
+    } catch (e) {
+      quick.fail(e);
+      source.fail(e);
+    }
+  };
+  again.onclick = create;
+
+  const countdown = () => {
+    const left = Math.max(0, expiresAt - Date.now());
+    expiry.textContent = !expiresAt ? "" : left ? `Both commands share one single-use code · expires in ${Math.floor(left / 60000)}:${String(Math.floor((left % 60000) / 1000)).padStart(2, "0")}` : "Expired — tap New code.";
+  };
+
+  const poll = async () => {
+    if (stopped) return;
+    try {
+      const now = await api<Me>("/api/me", undefined, { passive: true });
+      const added = (now.machines ?? []).find((m) => !known.has(m.id));
+      if (added) {
+        status.replaceChildren(
+          h("p", {}, h("strong", {}, `✓ ${added.name} is linked${added.online ? " and connected" : ""}.`)),
+          h("p", { class: "muted small" }, "Last step: scan the QR code shown in that laptop's terminal with this phone, to pair it."),
+          h("a", { href: "#/" }, "Go to my laptops ›")
+        );
+      }
+    } catch {}
+    if (!stopped) timer = window.setTimeout(poll, 3000);
+  };
+
+  mount(
+    h(
+      "div",
+      { class: "page" },
+      h("header", { class: "bar" }, h("a", { class: "back", href: "#/" }, "‹"), h("h1", {}, "Add a laptop")),
+      h("p", {}, "Pick one option, copy its command, and paste it into ", h("strong", {}, "Terminal"), " on the laptop (", h("strong", {}, "macOS or Linux"), ")."),
+      h("div", { class: "install-options" }, quick.card, source.card),
+      h("div", { style: "display:flex; gap:10px; align-items:center; margin:10px 0 0" }, expiry, h("span", { class: "spacer" }), again),
+      h(
+        "ol",
+        { class: "muted small", style: "padding-left:20px; line-height:1.6" },
+        h("li", {}, "The command installs remote-assistant and links the laptop to your account."),
+        h("li", {}, "It starts in the background and shows a QR code."),
+        h("li", {}, "Scan the QR code with this phone to pair. Done.")
+      ),
+      status,
+      h("p", { class: "muted small", style: "margin-top:16px" }, "The code works once and only for your account. Only run commands you created yourself. Already installed? Run ra setup on the laptop.")
+    )
+  );
+  create();
+  countdown();
+  tick = window.setInterval(countdown, 1000);
+  poll();
+  teardown = () => {
+    stopped = true;
+    clearTimeout(timer);
+    clearInterval(tick);
+  };
+}
+
+// ---------------------------------------------------------------------------
 // router
 // ---------------------------------------------------------------------------
 async function route() {
@@ -543,6 +670,7 @@ async function route() {
   }
 
   if (path === "/account") return accountView(me);
+  if (path === "/add") return addLaptopView(me);
   if (path === "/link") return linkView(q.get("code") ?? "");
   if (path === "/pair") return pairView(q);
   let m = path.match(/^\/howto-pair\/([^/]+)$/);

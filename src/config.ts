@@ -13,6 +13,7 @@ export const paths = {
   tmuxConf: path.join(HOME, "tmux.conf"),
   lockFile: path.join(HOME, "LOCKED"),
   projectHistory: path.join(HOME, "projects.json"),
+  pidFile: path.join(HOME, "daemon.pid"),
 };
 
 export interface Config {

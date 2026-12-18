@@ -137,3 +137,7 @@ button.danger { color: var(--danger); border-color: color-mix(in srgb, var(--dan
 .bar .new-btn { margin-left: 4px; }
 .target { margin: 4px 0 0; font-size: 14px; word-break: break-all; }
 .pick.custom { border-style: dashed; }
+.cmd { white-space: pre-wrap; word-break: break-all; max-height: none; font-size: 13px; color: var(--text); }
+.install-options { display: grid; grid-template-columns: 1fr; gap: 12px; margin-top: 12px; }
+@media (min-width: 760px) { .install-options { grid-template-columns: 1fr 1fr; } }
+.install-quick { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }

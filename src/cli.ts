@@ -12,6 +12,8 @@ Get started
   ra setup [--relay URL] [--yes] [--no-service]   Guided setup: relay, link, service, folders, phone
   ra doctor                    Check that everything is working
   ra teardown [--purge]        Undo ra setup
+  ra update                    Update to the latest release (one-line installs)
+  ra version                   Show the installed version
 
 Run programs
   ra <command> [args...]       Run any command in a new session and attach (e.g. ra claude, ra codex)
@@ -39,7 +41,7 @@ Starting sessions from the phone
 
 Daemon
   ra serve                     Run the daemon in the foreground
-  ra service install|uninstall|restart   Run the daemon at login (launchd, macOS)
+  ra service install|uninstall|restart   Run the daemon at login (launchd on macOS, systemd on Linux)
 
 Integrations
   ra notify [message|json]     Mark the current session as needing attention (for agent hooks)
@@ -188,6 +190,14 @@ async function main() {
 
     case "service":
       return service(rest[0]);
+
+    case "update":
+      return (await import("./update.js")).update();
+
+    case "version":
+    case "--version":
+    case "-v":
+      return console.log((await import("./update.js")).currentVersion());
 
     case "cloud":
       return cloud(rest[0], rest.slice(1));

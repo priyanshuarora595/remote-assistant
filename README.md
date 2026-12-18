@@ -28,30 +28,39 @@ Phone (web app)  ──►  Relay (your Cloudflare Worker, free)  ◄──  Lap
 
 **1. A relay (once per person or team, free).** Deploy it to your Cloudflare account; see
 [docs/CLOUD.md](docs/CLOUD.md#deploy-a-relay). You get a URL like
-`https://ra-relay.<you>.workers.dev`.
+`https://ra-relay.<your-subdomain>.workers.dev`.
 
-**2. Each laptop (about 5 minutes):**
+**2. Each new user (about 2 minutes), with no repo, Node or Homebrew needed:**
+
+1. Open the relay's website, create an account, and tap **+ Add a laptop**.
+2. Copy the personalised command it shows (single use, valid 10 minutes) and paste it into the
+   laptop's Terminal (**macOS or Linux**):
+   ```bash
+   curl -fsSL https://ra-relay.<your-subdomain>.workers.dev/install | sh -s -- K7QF2-MXP9A
+   ```
+3. It downloads the bundle for this machine and checks its SHA-256. It installs into
+   `~/.remote-assistant` (no admin password), links the laptop to your account, and starts it in
+   the background.
+4. It shows a **pairing QR code**. Scan it with your phone and confirm with your fingerprint. Done.
+
+The bundle includes its own Node.js and tmux. Updates: **`ra update`**. Health check:
+**`ra doctor`**. Undo everything: **`ra teardown [--purge]`**.
+
+On Linux the daemon runs as a systemd user service. Without systemd (some containers, WSL) it
+starts in the background, and `ra serve` brings it back after a reboot. **Windows** is planned
+(phase 2).
+
+<details><summary>Developers: run from a source checkout</summary>
 
 ```bash
 git clone https://github.com/priyanshuarora595/remote-assistant.git && cd remote-assistant
-./install.sh                     # installs, builds, puts `ra` on PATH, starts `ra setup`
+./install.sh            # npm install, build, `npm link`, then `ra setup` (asks for the relay URL)
 ```
 
-`ra setup` walks you through each step and checks it worked before moving on. It's safe to re-run.
-
-| Step | What happens | You do |
-|---|---|---|
-| 1. Prerequisites | Checks Node 22+; installs tmux via Homebrew | — |
-| 2. Relay | Asks for the relay URL and checks it | paste the URL |
-| 3. Link laptop | Shows a QR / link and waits | on the phone: create an account (username + email code + passkey), tap **Link this laptop** |
-| 4. Service | Installs the background daemon (launchd) and connects it to the relay | — |
-| 5. Folders & integrations | Which folders the phone may start sessions in; optional shell wrapper and Claude/Codex hooks (backups kept) | answer Y/n |
-| 6. Phone | Shows a pairing QR and waits | scan it, tap **Pair**, confirm with your fingerprint |
-
-Non-interactive: `ra setup --relay <url> --yes`. On Linux, or if you run the daemon yourself, add
-`--no-service` and run `ra serve`.
-
-Health check: **`ra doctor`**. Undo everything: **`ra teardown [--purge]`**.
+`ra setup` steps: prerequisites → relay URL → link the laptop (QR + approval on the website) →
+background service → folders & integrations → pair the phone. Use `--yes` to accept defaults and
+`--no-service` to run the daemon yourself.
+</details>
 
 ## Daily use
 
@@ -136,6 +145,7 @@ Restart the daemon after editing: `ra service restart`.
 npm run build          # daemon/CLI (tsc) + phone app (vite → relay/public)
 npm test               # crypto, integrations, core (sessions, launch rules, conversations)
 npm run test:browser   # headless Chrome against a local relay: full flow + accounts (sign-up, recovery, deletion, limits)
+npm run test:install   # the one-line installer end to end on macOS + Linux (Docker); build bundles first
 npm run relay:dev      # local relay + phone app on http://localhost:8787
 npm run relay:deploy   # deploy the relay (Cloudflare)
 ```
@@ -148,7 +158,8 @@ Layout:
 - `src/shared/e2e.ts`: end-to-end encryption.
 - `src/launch.ts`, `src/projects.ts`: starting sessions and allowed folders.
 - `src/conversations.ts`: Claude conversation discovery.
-- `relay/`: the Cloudflare Worker.
+- `relay/`: the Cloudflare Worker, including the installer it serves (`relay/src/install.ts`).
+- `scripts/`: release bundles (`build-tmux.sh`, `build-bundle.sh`); `.github/workflows/release.yml` publishes them.
 - `web/`: the phone app.
 - `hooks/`: agent integrations.
 

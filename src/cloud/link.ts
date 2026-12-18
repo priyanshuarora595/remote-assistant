@@ -60,3 +60,18 @@ export async function linkLaptop(relay: string, name: string, show: (url: string
   }
   return null;
 }
+
+/** Redeems a pre-approved code from the website ("Add a laptop"). Saves and returns the cloud config. */
+export async function redeemLinkCode(relay: string, code: string, name: string): Promise<CloudConfig> {
+  const r = await relayPost(relay, "/api/link/redeem", { code: code.trim().toUpperCase(), name });
+  const kp = await generateStatic(true);
+  const cfg: CloudConfig = {
+    relay,
+    machineId: r.machineId,
+    machineName: r.name,
+    token: r.token,
+    machineKey: { privateJwk: await exportPrivateJwk(kp.privateKey), publicB64: await exportPublic(kp.publicKey) },
+  };
+  saveCloud(cfg);
+  return cfg;
+}

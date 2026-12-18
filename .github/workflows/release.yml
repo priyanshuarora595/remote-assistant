@@ -1,0 +1,70 @@
+# Builds the self-contained bundles and publishes them as a GitHub Release.
+# Trigger: push a version tag, e.g.  git tag v0.1.0 && git push origin v0.1.0
+# The relay's one-line installer downloads from the latest release (relay/wrangler.jsonc: RA_RELEASE_REPO).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-14 # Apple Silicon; the Intel build is cross-compiled
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:server
+      - run: scripts/build-tmux.sh darwin-arm64 build/tmux-darwin-arm64
+      - run: scripts/build-tmux.sh darwin-x64 build/tmux-darwin-x64
+      - run: RA_VERSION="${GITHUB_REF_NAME#v}" scripts/build-bundle.sh darwin-arm64
+      - run: RA_VERSION="${GITHUB_REF_NAME#v}" scripts/build-bundle.sh darwin-x64
+      - name: Smoke test (arm64, clean PATH)
+        run: |
+          d=$(mktemp -d) && tar -xzf build/release/ra-darwin-arm64.tar.gz -C "$d"
+          env -i HOME="$d" PATH=/usr/bin:/bin "$d/ra/bin/ra" version
+          env -i HOME="$d" PATH=/usr/bin:/bin "$d/ra/bin/tmux" -V
+          otool -L "$d/ra/bin/tmux"
+      - uses: actions/upload-artifact@v4
+        with: { name: bundles-macos, path: build/release/*.tar.gz }
+
+  linux:
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-22.04 }
+          - { arch: arm64, runner: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:server
+      - run: scripts/build-tmux-linux.sh ${{ matrix.arch }} build/tmux-linux-${{ matrix.arch }}
+      # node-pty is compiled in Debian bullseye (glibc 2.31) so it runs on most distributions.
+      - run: RA_FORCE_DOCKER=1 RA_VERSION="${GITHUB_REF_NAME#v}" scripts/build-bundle.sh linux-${{ matrix.arch }}
+      - name: Smoke test on Debian
+        run: |
+          d=$(mktemp -d) && tar -xzf build/release/ra-linux-${{ matrix.arch }}.tar.gz -C "$d"
+          docker run --rm -v "$d/ra":/opt/ra debian:bookworm-slim sh -c \
+            'HOME=/tmp /opt/ra/bin/ra version && /opt/ra/bin/tmux -V && HOME=/tmp RA_TMUX_SOCKET=t /opt/ra/bin/ra run --name s --detach -- sleep 5 && HOME=/tmp RA_TMUX_SOCKET=t /opt/ra/bin/ra ls'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundles-linux-${{ matrix.arch }}
+          path: build/release/*.tar.gz
+
+  publish:
+    needs: [macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: release, merge-multiple: true }
+      - run: cd release && sha256sum ra-*.tar.gz > SHA256SUMS && cat SHA256SUMS
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

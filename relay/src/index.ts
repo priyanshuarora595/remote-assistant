@@ -9,6 +9,8 @@
  */
 import { Directory, DirectoryError, fromRpcError, normalizeEmail, type OtpPurpose, type Rp } from "./directory";
 import { emailConfigured, sendEmail, type EmailEnv } from "./email";
+import { installScript } from "./install";
+import { installSourceScript } from "./install-source";
 import { Machine } from "./machine";
 
 export { Directory, Machine };
@@ -23,6 +25,10 @@ interface Env extends EmailEnv {
   /** Optional overrides: emails per address per 15 min (default 3), emails per IP per hour (default 10). */
   RATE_EMAIL_PER_ADDRESS?: string;
   RATE_EMAIL_PER_IP?: string;
+  /** GitHub "owner/repo" whose releases the installer downloads (set in wrangler.jsonc vars). */
+  RA_RELEASE_REPO?: string;
+  /** Optional: an explicit release download base URL (overrides RA_RELEASE_REPO). */
+  RA_RELEASE_BASE?: string;
 }
 
 const COOKIE = "ra_acct";
@@ -102,6 +108,13 @@ export default {
 
 async function route(req: Request, env: Env, url: URL, rp: Rp): Promise<Response> {
   const path = url.pathname;
+  if ((path === "/install" || path === "/install.sh") && req.method === "GET") {
+    const base = env.RA_RELEASE_BASE || (env.RA_RELEASE_REPO ? `https://github.com/${env.RA_RELEASE_REPO}/releases/latest/download` : null);
+    return new Response(installScript(rp.origin, base), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  }
+  if (path === "/install-source" && req.method === "GET") {
+    return new Response(installSourceScript(rp.origin, env.RA_RELEASE_REPO ?? null), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  }
   if (!path.startsWith("/api/") && !path.startsWith("/ws/")) return env.ASSETS.fetch(req);
 
   if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return err(500, "SESSION_SECRET is not configured (wrangler secret put SESSION_SECRET)");
@@ -121,6 +134,11 @@ async function route(req: Request, env: Env, url: URL, rp: Rp): Promise<Response
     const b = await body();
     const r = await dir.linkStart(String(b.name ?? "laptop"));
     return json({ ...r, url: `${rp.origin}/#/link?code=${r.code}` });
+  }
+  if (path === "/api/link/redeem" && req.method === "POST") {
+    await limit("link-redeem", 20, 600);
+    const b = await body();
+    return json(await dir.inviteRedeem(String(b.code ?? ""), String(b.name ?? "laptop")));
   }
   if (path === "/api/link/poll" && req.method === "POST") {
     await limit("link-poll", 120, 60);
@@ -234,6 +252,11 @@ async function route(req: Request, env: Env, url: URL, rp: Rp): Promise<Response
     return json({ ok: true, laptopsRemoved: r.machineIds.length }, 200, { "set-cookie": sessionCookie("", secure, 0) });
   }
 
+  if (path === "/api/link/invite" && req.method === "POST") {
+    await limit("link-invite", 20, 600);
+    const r = await dir.inviteCreate(userId);
+    return json({ ...r, command: `curl -fsSL ${rp.origin}/install | sh -s -- ${r.code}`, sourceCommand: `curl -fsSL ${rp.origin}/install-source | sh -s -- ${r.code}` });
+  }
   if (path === "/api/link/info") return json(await dir.linkInfo(url.searchParams.get("code") ?? ""));
   if (path === "/api/link/approve" && req.method === "POST") {
     await limit("link-approve", 20, 600);

@@ -61,6 +61,23 @@ needs no card.
 
 Then on each laptop run `ra setup` and give it this URL.
 
+### Releases and the one-line installer
+
+The relay serves the installer at `/install`. It downloads bundles from the **GitHub Releases** of
+the repo set in `relay/wrangler.jsonc` (`"vars": { "RA_RELEASE_REPO": "owner/repo" }`). To publish
+a release, push a version tag:
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+`.github/workflows/release.yml` then builds four bundles (macOS Apple Silicon and Intel, Linux x64
+and arm64). Each holds the app, its own Node.js runtime and a self-contained tmux. Every bundle is
+smoke-tested on its own platform, and the workflow attaches them to the release with a
+`SHA256SUMS` file. The installer and `ra update` refuse any download whose checksum doesn't match.
+Building locally: `scripts/build-tmux.sh` (`build-tmux-linux.sh` via Docker), then
+`scripts/build-bundle.sh <target>`.
+
 ### Updating the relay
 
 `npm run relay:deploy` again. Deploying restarts the relay. Laptops notice through a heartbeat and

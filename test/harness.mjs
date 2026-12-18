@@ -31,10 +31,10 @@ export async function waitFor(fn, ms = 15000, every = 250) {
 }
 
 /** Local relay on `port`, fresh state, email printed to its log. */
-export async function startRelay(port, stateDir, env = process.env, vars = {}) {
+export async function startRelay(port, stateDir, env = process.env, vars = {}, extraArgs = []) {
   // Test-only secret and log-mode email: no dependency on a local relay/.dev.vars.
   const varArgs = Object.entries({ EMAIL_PROVIDER: "log", SESSION_SECRET: "test-only-secret-0123456789abcdef0123456789", ...vars }).flatMap(([k, v]) => ["--var", `${k}:${v}`]);
-  const proc = spawn("npx", ["wrangler", "dev", "--port", String(port), "--persist-to", stateDir, ...varArgs], {
+  const proc = spawn("npx", ["wrangler", "dev", "--port", String(port), "--persist-to", stateDir, ...varArgs, ...extraArgs], {
     cwd: path.join(ROOT, "relay"),
     env: { ...env, WRANGLER_SEND_METRICS: "false" },
     stdio: ["ignore", "pipe", "pipe"],

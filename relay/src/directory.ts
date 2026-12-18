@@ -93,6 +93,7 @@ export class Directory extends DurableObject {
       CREATE TABLE IF NOT EXISTS otps (purpose TEXT NOT NULL, email TEXT NOT NULL, code_hash TEXT NOT NULL, user_id TEXT, attempts INTEGER NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY (purpose, email));
       CREATE TABLE IF NOT EXISTS tickets (hash TEXT PRIMARY KEY, purpose TEXT NOT NULL, email TEXT NOT NULL, user_id TEXT, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS rate (key TEXT PRIMARY KEY, count INTEGER NOT NULL, reset_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS invites (code_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires INTEGER NOT NULL);
     `);
     // Migrations for relays created before email support.
     const cols = this.sql.exec<{ name: string }>("PRAGMA table_info(users)").toArray().map((c) => c.name);
@@ -108,6 +109,7 @@ export class Directory extends DurableObject {
     this.sql.exec("DELETE FROM otps WHERE expires < ?", t);
     this.sql.exec("DELETE FROM tickets WHERE expires < ?", t);
     this.sql.exec("DELETE FROM rate WHERE reset_at < ?", t);
+    this.sql.exec("DELETE FROM invites WHERE expires < ?", t);
   }
 
   private user(where: "id" | "email", value: string): UserRow | null {
@@ -346,6 +348,7 @@ export class Directory extends DurableObject {
     this.sql.exec("DELETE FROM machines WHERE user_id = ?", u.id);
     this.sql.exec("DELETE FROM otps WHERE email = ? OR user_id = ?", u.email, u.id);
     this.sql.exec("DELETE FROM tickets WHERE email = ? OR user_id = ?", u.email, u.id);
+    this.sql.exec("DELETE FROM invites WHERE user_id = ?", u.id);
     this.sql.exec("DELETE FROM users WHERE id = ?", u.id);
     return { machineIds, email: u.email!, username: u.username };
   }
@@ -391,6 +394,36 @@ export class Directory extends DurableObject {
     const m = this.sql.exec<{ name: string }>("SELECT name FROM machines WHERE id = ?", row.machine_id).toArray()[0];
     if (!m) throw new DirectoryError(404, "Link expired");
     return { status: "approved" as const, machineId: row.machine_id, token: row.token!, name: m.name };
+  }
+
+  // ---------------- pre-approved link codes ("Add a laptop" on the website) ----------------
+  /** A single-use code a signed-in user hands to the installer; stored only as a hash. */
+  async inviteCreate(userId: string) {
+    this.gc();
+    if (!this.user("id", userId)) throw new DirectoryError(401, "Not signed in");
+    // At most 5 pending codes per account: drop the oldest.
+    const pending = this.sql.exec<{ code_hash: string }>("SELECT code_hash FROM invites WHERE user_id = ? ORDER BY expires DESC", userId).toArray();
+    for (const p of pending.slice(4)) this.sql.exec("DELETE FROM invites WHERE code_hash = ?", p.code_hash);
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const bytes = crypto.getRandomValues(new Uint8Array(10));
+    const raw = [...bytes].map((b) => alphabet[b % alphabet.length]).join("");
+    const code = `${raw.slice(0, 5)}-${raw.slice(5)}`;
+    this.sql.exec("INSERT INTO invites (code_hash, user_id, expires) VALUES (?, ?, ?)", await sha256hex(code), userId, now() + LINK_TTL);
+    return { code, expiresInSeconds: LINK_TTL / 1000 };
+  }
+
+  /** The installer redeems a code: creates the laptop under that account and returns its token once. */
+  async inviteRedeem(code: string, name: string) {
+    this.gc();
+    const hash = await sha256hex(String(code ?? "").trim().toUpperCase());
+    const row = this.sql.exec<{ user_id: string; expires: number }>("SELECT user_id, expires FROM invites WHERE code_hash = ?", hash).toArray()[0];
+    this.sql.exec("DELETE FROM invites WHERE code_hash = ?", hash); // single use
+    if (!row || row.expires < now() || !this.user("id", row.user_id)) throw new DirectoryError(401, "This install code is invalid, used or expired");
+    const machineId = rand(12);
+    const token = rand(32);
+    const machineName = String(name || "laptop").trim().slice(0, 60) || "laptop";
+    this.sql.exec("INSERT INTO machines (id, user_id, name, token_hash, created) VALUES (?, ?, ?, ?, ?)", machineId, row.user_id, machineName, await sha256hex(token), now());
+    return { machineId, token, name: machineName };
   }
 
   // ---------------- machines ----------------

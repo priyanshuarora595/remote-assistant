@@ -5,13 +5,13 @@ import readline from "node:readline";
 import readlinePromises from "node:readline/promises";
 import qrcode from "qrcode-terminal";
 import { loadConfig, saveConfig, paths } from "./config.js";
-import { listSessions, SOCKET } from "./tmux.js";
+import { listSessions, SOCKET, TMUX_BIN, tmuxVersion } from "./tmux.js";
 import * as integ from "./integrations.js";
 import { loadCloud, removeCloud } from "./cloud/store.js";
-import { checkRelay, defaultMachineName, linkLaptop } from "./cloud/link.js";
+import { checkRelay, defaultMachineName, linkLaptop, redeemLinkCode } from "./cloud/link.js";
 import { listProjects, suggestedRoots, tilde } from "./projects.js";
 import { claudeProjectDirs } from "./conversations.js";
-import { admin, CLI_PATH, commandExists, daemonStatus, installService, serviceInstalledFor, uninstallService, waitForDaemon } from "./system.js";
+import { admin, CLI_PATH, commandExists, daemonStatus, installService, serviceInstalledFor, serviceKind, startDetached, uninstallService, waitForDaemon } from "./system.js";
 
 // ---------------------------------------------------------------------------
 // terminal UI helpers
@@ -89,11 +89,13 @@ function flag(argv: string[], name: string): string | undefined {
 // ra setup
 //   --relay <url>   relay to use (skips the question)
 //   --yes           accept defaults
-//   --no-service    don't install the launchd service (run `ra serve` yourself; also for tests)
+//   --no-service    don't install a background service (start the daemon detached instead; also for tests)
+//   --link-code C   a pre-approved code from the website's "Add a laptop" page (used by the installer)
 // ---------------------------------------------------------------------------
 export async function setup(argv: string[]) {
   const o: Opts = { yes: argv.includes("--yes") || argv.includes("-y") };
   const noService = argv.includes("--no-service");
+  const linkCode = flag(argv, "--link-code") || "";
   const TOTAL = 6;
   let n = 0;
   const step = (title: string) => header(++n, TOTAL, title);
@@ -106,11 +108,11 @@ export async function setup(argv: string[]) {
   const nodeMajor = Number(process.versions.node.split(".")[0]);
   if (nodeMajor >= 22) ok(`Node.js ${process.versions.node}`);
   else return bad(`Node.js ${process.versions.node} — need 22 or newer (brew install node@22)`);
-  if (!commandExists("tmux")) {
+  if (!tmuxVersion()) {
     if (commandExists("brew") && (await ask(o, "tmux is missing. Install it with Homebrew?"))) spawnSync("brew", ["install", "tmux"], { stdio: "inherit" });
-    if (!commandExists("tmux")) return bad("tmux is required: brew install tmux");
+    if (!tmuxVersion()) return bad("tmux is required (the one-line installer bundles it; or: brew install tmux)");
   }
-  ok(`tmux ${spawnSync("tmux", ["-V"], { encoding: "utf8" }).stdout.trim().replace(/^tmux /, "")}`);
+  ok(`tmux ${tmuxVersion()}${process.env.RA_BUNDLE_DIR ? dim(" (bundled)") : ""}`);
 
   // 2 ── relay
   step("Relay (the website your phone opens)");
@@ -131,9 +133,17 @@ export async function setup(argv: string[]) {
 
   // 3 ── link this laptop
   step("Link this laptop to your account");
-  let linked = existing && existing.relay === relay ? existing : null;
+  let linked = existing && existing.relay === relay && !linkCode ? existing : null;
   if (linked) ok(`Already linked as ${bold(linked.machineName)}`);
-  else {
+  else if (linkCode) {
+    // Pre-approved on the website by a signed-in user: no QR or approval step here.
+    try {
+      linked = await redeemLinkCode(relay, linkCode, defaultMachineName());
+    } catch (e) {
+      return bad(`linking failed: ${(e as Error).message}. Create a new command on the website (Add a laptop) and run it again.`);
+    }
+    ok(`Linked to your account as ${bold(linked.machineName)}`);
+  } else {
     const name = await askText(o, "Name for this laptop", defaultMachineName());
     info(`On your phone (or any browser): open this link, ${bold("create an account or sign in")}, then tap ${bold("Link this laptop")}:`);
     let skipped = false;
@@ -156,13 +166,16 @@ export async function setup(argv: string[]) {
   // 4 ── background service + relay connection
   step("Background service");
   const st = await daemonStatus();
-  if (noService) {
-    if (!(st || (await waitForDaemon(5000)))) return bad("The daemon isn't running. Start it with `ra serve` (or drop --no-service).");
-    ok("Daemon running (service install skipped)");
+  const kind = serviceKind();
+  if (noService || kind === "none") {
+    if (!st) startDetached();
+    if (!(await waitForDaemon(10000))) return bad(`The daemon didn't start — see ${paths.home}/daemon.log`);
+    ok(st ? "Daemon running" : "Daemon started in the background");
+    if (!noService) warn("No service manager (systemd) found, so it won't start again after a reboot. Run `ra serve` then, or enable systemd.");
   } else if (serviceInstalledFor() !== CLI_PATH || !st) {
     installService();
     if (!(await waitForDaemon())) return bad(`daemon didn't start — see ${paths.home}/daemon.log`);
-    ok("Daemon installed (starts automatically at login)");
+    ok(`Daemon installed (starts automatically at login, ${kind})`);
   } else ok("Daemon running");
   await admin("POST", "/cloud/reload").catch(() => {});
   const connected = await waitUntil(async () => !!(await daemonStatus())?.cloud?.connected, "the laptop to connect to the relay", 30_000);
@@ -182,7 +195,8 @@ export async function setup(argv: string[]) {
     const { url } = await admin<{ url: string }>("POST", "/cloud/pair", { name });
     info(`Scan with the phone's camera ${dim("(single use, expires in 10 minutes)")}. Sign in to the ${bold("same account")}, then tap ${bold("Pair")}:`);
     qr(url);
-    info(dim("The QR carries a one-time secret and this laptop's key; the relay never sees them."));
+    info(dim("The QR carries a one-time secret and this laptop's key; the relay never sees them. Can't scan it? Open this on the phone:"));
+    info(dim(url));
     const startCount = devices.length;
     const paired = await waitUntil(async () => (await admin<any[]>("GET", "/cloud/devices").catch(() => [])).length > startCount, "the phone to pair", 10 * 60_000);
     paired ? ok(`${name} paired`) : warn("Not paired yet — run `ra pair` whenever you're ready.");
@@ -253,14 +267,16 @@ export async function doctor() {
   console.log(bold("\nremote-assistant doctor\n"));
   const cfg = loadConfig();
 
-  commandExists("tmux") ? ok("tmux installed") : fail("tmux missing", "brew install tmux");
+  const tv = tmuxVersion();
+  tv ? ok(`tmux ${tv}${process.env.RA_BUNDLE_DIR ? " (bundled)" : ""}`) : fail("tmux missing", "reinstall with the one-line installer, or: brew install tmux");
 
   const c = loadCloud();
   c ? ok(`linked to ${c.relay} as "${c.machineName}"`) : fail("this laptop isn't linked to a relay", "ra setup");
 
   const svc = serviceInstalledFor();
-  if (process.platform === "darwin")
-    svc === CLI_PATH ? ok("launchd service installed") : fail(svc ? "launchd service points at a different install" : "launchd service not installed", "ra setup");
+  const kind = serviceKind();
+  if (kind === "none") warn("no service manager (systemd): the daemon won't restart after a reboot (run `ra serve`)");
+  else svc === CLI_PATH ? ok(`${kind} service installed`) : fail(svc ? `${kind} service points at a different install` : `${kind} service not installed`, "ra setup");
 
   const st = await daemonStatus();
   if (!st) fail("daemon not running", `ra service restart   (logs: ${paths.home}/daemon.log)`);
@@ -309,7 +325,7 @@ export async function teardown(argv: string[]) {
   }
   const sessions = listSessions();
   if (sessions.length && (await ask(o, `End ${sessions.length} running ra session(s) (${sessions.map((s) => s.name).join(", ")})?`, false))) {
-    spawnSync("tmux", ["-L", SOCKET, "kill-server"], { stdio: "ignore" });
+    spawnSync(TMUX_BIN, ["-L", SOCKET, "kill-server"], { stdio: "ignore" });
     ok("sessions ended");
   }
   if (purge && (await ask(o, `Delete ${paths.home} (config, cloud link, paired phones, audit log)?`, false))) {

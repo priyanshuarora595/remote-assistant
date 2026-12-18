@@ -1,6 +1,6 @@
 /** Session list/status and terminal attach, used by the cloud connector. */
 import * as pty from "node-pty";
-import { capture, listSessions, tmuxArgs, tmuxEnv } from "../tmux.js";
+import { capture, listSessions, TMUX_BIN, tmuxArgs, tmuxEnv } from "../tmux.js";
 
 export interface Attention {
   message: string;
@@ -37,7 +37,7 @@ export const clampSize = (v: unknown, d: number) => Math.min(500, Math.max(10, N
 
 /** A tmux client in a pseudo-terminal; read-only unless `rw`. */
 export function attachPty(name: string, rw: boolean, cols: unknown, rows: unknown): pty.IPty {
-  return pty.spawn("tmux", tmuxArgs(["attach-session", "-t", `=${name}`, ...(rw ? [] : ["-f", "read-only"])]), {
+  return pty.spawn(TMUX_BIN, tmuxArgs(["attach-session", "-t", `=${name}`, ...(rw ? [] : ["-f", "read-only"])]), {
     name: "xterm-256color",
     cols: clampSize(cols, 80),
     rows: clampSize(rows, 24),

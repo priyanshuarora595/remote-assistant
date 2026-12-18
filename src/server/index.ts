@@ -73,6 +73,7 @@ export async function startServer() {
     process.umask(oldUmask);
   }
   fs.chmodSync(paths.adminSocket, 0o600);
+  fs.writeFileSync(paths.pidFile, String(process.pid), { mode: 0o600 });
 
   console.log(`remote-assistant daemon running${isLocked() ? "   [LOCKED — run: ra unlock]" : ""}`);
   console.log(cloud.current ? `cloud relay: ${cloud.current.status().relay}` : "not linked to a relay yet (run: ra setup)");
@@ -81,6 +82,7 @@ export async function startServer() {
   const shutdown = () => {
     cloud.current?.stop();
     try { fs.unlinkSync(paths.adminSocket); } catch {}
+    try { fs.unlinkSync(paths.pidFile); } catch {}
     process.exit(0);
   };
   process.on("SIGINT", shutdown);

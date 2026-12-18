@@ -18,5 +18,7 @@
   },
   // SQLite-backed Durable Objects are available on the free plan.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Directory", "Machine"] }],
-  "observability": { "enabled": false }
+  "observability": { "enabled": false },
+  // Where the one-line installer downloads release bundles (GitHub Releases of this repo).
+  "vars": { "RA_RELEASE_REPO": "priyanshuarora595/remote-assistant" }
 }

@@ -1,5 +1,5 @@
-/** Shared helpers for the CLI, `ra setup` and `ra doctor`: admin socket client and the launchd service. */
-import { execFileSync, spawnSync } from "node:child_process";
+/** Shared helpers for the CLI, `ra setup` and `ra doctor`: admin socket client and the background service. */
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -58,33 +58,58 @@ export async function daemonStatus(): Promise<DaemonStatus | null> {
 }
 
 // ---------------------------------------------------------------------------
-// launchd service (macOS)
+// Background service: launchd (macOS) or a systemd user unit (Linux).
+// Without systemd (some containers, WSL) the daemon is started detached instead.
 // ---------------------------------------------------------------------------
 export const SERVICE_LABEL = "com.remote-assistant.daemon";
+const SYSTEMD_UNIT = "remote-assistant.service";
 export const servicePlist = () => path.join(os.homedir(), "Library/LaunchAgents", `${SERVICE_LABEL}.plist`);
+const systemdUnitPath = () => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "systemd/user", SYSTEMD_UNIT);
 const domain = () => `gui/${process.getuid!()}`;
+const daemonLog = () => path.join(paths.home, "daemon.log");
 
 const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-export function serviceInstalledFor(): string | null {
-  try {
-    const xml = fs.readFileSync(servicePlist(), "utf8");
-    return xml.includes(`<string>${CLI_PATH}</string>`) ? CLI_PATH : "other";
-  } catch {
-    return null;
-  }
-}
-
-export function installService(): string {
-  if (process.platform !== "darwin") throw new Error("ra service supports macOS launchd only; run `ra serve` under your init system");
-  const plist = servicePlist();
-  const log = path.join(paths.home, "daemon.log");
+/** Environment the background daemon runs with (it doesn't get your shell's). */
+function serviceEnv(): Record<string, string> {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     HOME: os.homedir(),
     LANG: process.env.LANG || "en_US.UTF-8",
   };
-  if (process.env.RA_HOME) env.RA_HOME = process.env.RA_HOME;
+  for (const k of ["RA_HOME", "RA_TMUX_BIN", "RA_TMUX_SOCKET", "RA_BUNDLE_DIR", "SHELL"]) if (process.env[k]) env[k] = process.env[k]!;
+  return env;
+}
+
+export function systemdAvailable(): boolean {
+  if (process.platform !== "linux") return false;
+  return spawnSync("systemctl", ["--user", "show-environment"], { stdio: "ignore", timeout: 5000 }).status === 0;
+}
+
+export type ServiceKind = "launchd" | "systemd" | "none";
+export const serviceKind = (): ServiceKind => (process.platform === "darwin" ? "launchd" : systemdAvailable() ? "systemd" : "none");
+
+export function serviceInstalledFor(): string | null {
+  try {
+    const file = process.platform === "darwin" ? servicePlist() : systemdUnitPath();
+    const text = fs.readFileSync(file, "utf8");
+    return text.includes(CLI_PATH) ? CLI_PATH : "other";
+  } catch {
+    return null;
+  }
+}
+
+/** Installs and starts the service. Returns where it logs. Throws if this system has no service manager. */
+export function installService(): string {
+  const kind = serviceKind();
+  if (kind === "launchd") return installLaunchd();
+  if (kind === "systemd") return installSystemd();
+  throw new Error("no service manager found (launchd/systemd); the daemon can still run with `ra serve`");
+}
+
+function installLaunchd(): string {
+  const plist = servicePlist();
+  const log = daemonLog();
   const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const body = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -94,7 +119,7 @@ export function installService(): string {
     <string>${xml(process.execPath)}</string><string>${xml(CLI_PATH)}</string><string>serve</string>
   </array>
   <key>EnvironmentVariables</key><dict>
-${Object.entries(env).map(([k, v]) => `    <key>${k}</key><string>${xml(v)}</string>`).join("\n")}
+${Object.entries(serviceEnv()).map(([k, v]) => `    <key>${k}</key><string>${xml(v)}</string>`).join("\n")}
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -118,13 +143,57 @@ ${Object.entries(env).map(([k, v]) => `    <key>${k}</key><string>${xml(v)}</str
   return log;
 }
 
+function installSystemd(): string {
+  const unit = systemdUnitPath();
+  const log = daemonLog();
+  // systemd unit quoting: wrap in double quotes, escape backslash, quote and "%".
+  const q = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%")}"`;
+  const body = `[Unit]
+Description=remote-assistant daemon (phone access to terminal sessions)
+After=network-online.target
+
+[Service]
+ExecStart=${q(process.execPath)} ${q(CLI_PATH)} serve
+${Object.entries(serviceEnv()).map(([k, v]) => `Environment=${q(`${k}=${v}`)}`).join("\n")}
+Restart=always
+RestartSec=3
+StandardOutput=append:${log}
+StandardError=append:${log}
+
+[Install]
+WantedBy=default.target
+`;
+  fs.mkdirSync(path.dirname(unit), { recursive: true });
+  fs.writeFileSync(unit, body, { mode: 0o600 });
+  execFileSync("systemctl", ["--user", "daemon-reload"], { stdio: "pipe" });
+  execFileSync("systemctl", ["--user", "enable", SYSTEMD_UNIT], { stdio: "pipe" });
+  execFileSync("systemctl", ["--user", "restart", SYSTEMD_UNIT], { stdio: "pipe" });
+  return log;
+}
+
 export function uninstallService(): void {
-  try { execFileSync("launchctl", ["bootout", `${domain()}/${SERVICE_LABEL}`], { stdio: "ignore" }); } catch {}
-  try { fs.unlinkSync(servicePlist()); } catch {}
+  if (process.platform === "darwin") {
+    try { execFileSync("launchctl", ["bootout", `${domain()}/${SERVICE_LABEL}`], { stdio: "ignore" }); } catch {}
+    try { fs.unlinkSync(servicePlist()); } catch {}
+    return;
+  }
+  try { execFileSync("systemctl", ["--user", "disable", "--now", SYSTEMD_UNIT], { stdio: "ignore" }); } catch {}
+  try { fs.unlinkSync(systemdUnitPath()); } catch {}
+  try { execFileSync("systemctl", ["--user", "daemon-reload"], { stdio: "ignore" }); } catch {}
 }
 
 export function restartService(): void {
-  execFileSync("launchctl", ["kickstart", "-k", `${domain()}/${SERVICE_LABEL}`], { stdio: "ignore" });
+  if (process.platform === "darwin") execFileSync("launchctl", ["kickstart", "-k", `${domain()}/${SERVICE_LABEL}`], { stdio: "ignore" });
+  else if (systemdAvailable()) execFileSync("systemctl", ["--user", "restart", SYSTEMD_UNIT], { stdio: "ignore" });
+  else throw new Error("no service manager: stop the daemon and run `ra serve` again");
+}
+
+/** Starts the daemon in the background without a service manager (it won't come back after a reboot). */
+export function startDetached(): void {
+  fs.mkdirSync(paths.home, { recursive: true, mode: 0o700 });
+  const out = fs.openSync(daemonLog(), "a", 0o600);
+  const child = spawn(process.execPath, [CLI_PATH, "serve"], { detached: true, stdio: ["ignore", out, out], env: { ...process.env, ...serviceEnv() } });
+  child.unref();
 }
 
 export async function waitForDaemon(ms = 10000): Promise<boolean> {
