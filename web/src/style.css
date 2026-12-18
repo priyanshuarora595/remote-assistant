@@ -145,3 +145,14 @@ button.danger { color: var(--danger); border-color: color-mix(in srgb, var(--dan
 .laptop-settings { margin-top: 26px; }
 .laptop-settings .chips { margin-top: 8px; }
 button.small.danger { color: var(--danger); }
+
+/* Help page */
+.help-how { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.help-how .card p { margin: 6px 0 0; }
+.help-group { margin-top: 8px; }
+.cmd-row { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.cmd-row:last-child { border-bottom: none; }
+.cmd-row p { margin: 4px 0 0; }
+.cmd-line { display: flex; align-items: center; gap: 10px; }
+.cmd-line code { flex: 1; color: var(--accent); font-size: 14px; overflow-wrap: anywhere; }
+.cmd-line .copy { flex: none; }

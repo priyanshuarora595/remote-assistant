@@ -5,48 +5,13 @@ import { attachInteractive, createSession, killSession, listSessions, sessionExi
 import { loadCloud, removeCloud } from "./cloud/store.js";
 import { checkRelay, defaultMachineName, lastBackup, linkLaptop } from "./cloud/link.js";
 import { admin, installService, restartService, uninstallService } from "./system.js";
+import { commandHelpText } from "./shared/commands.js";
 
 const HELP = `ra — remote-assistant: run terminal programs in sessions you can control from your phone
 
-Get started
-  ra setup [--relay URL] [--yes] [--no-service]   Guided setup: relay, link, service, folders, phone
-  ra doctor                    Check that everything is working
-  ra teardown [--purge]        Undo ra setup
-  ra update                    Update to the latest release (one-line installs)
-  ra version                   Show the installed version
+${commandHelpText()}
 
-Run programs
-  ra <command> [args...]       Run any command in a new session and attach (e.g. ra claude, ra codex)
-  ra run [--name N] [--detach] -- <command> [args...]
-  ra ls                        List sessions
-  ra attach [name]             Attach this terminal to a session (detach: Ctrl-b d)
-  ra kill <name>               End a session
-
-Phones & security
-  ra pair [device-name]        Show a QR to pair a phone with this laptop (10 min, single use)
-  ra approve / ra deny         Answer a pairing request made from the website (if no window popped up)
-  ra devices                   Phones paired with this laptop
-  ra revoke <id>               Unpair a phone and disconnect it now
-  ra lock / ra unlock          Kill switch: disconnect all phones and refuse them until unlocked
-  ra status                    Daemon and relay status
-
-Relay link
-  ra cloud login <relay-url>   Link this laptop to your account on a relay (ra setup does this)
-  ra cloud status              Relay connection and connected phones
-  ra cloud logout              Unlink this laptop and forget paired phones
-
-Starting sessions from the phone
-  ra projects                  Folders the phone can start sessions in
-  ra projects add <folder>     Allow sub-folders of <folder> (e.g. ~/code)
-  ra projects remove <folder>  Stop allowing them
-
-Daemon
-  ra serve                     Run the daemon in the foreground
-  ra service install|uninstall|restart   Run the daemon at login (launchd on macOS, systemd on Linux)
-
-Integrations
-  ra notify [message|json]     Mark the current session as needing attention (for agent hooks)
-  ra shell-init                Print shell functions that make claude/codex/gemini auto-run in ra
+The same list, with copy buttons, is on your relay's website: Help.
 `;
 
 function die(msg: string): never {
@@ -192,6 +157,9 @@ async function main() {
 
     case "teardown":
       return (await import("./setup.js")).teardown(rest);
+
+    case "uninstall":
+      return (await import("./setup.js")).teardown(["--purge", ...rest]);
 
     case "serve": {
       const { startServer } = await import("./server/index.js");

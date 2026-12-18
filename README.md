@@ -49,7 +49,7 @@ If the quick install doesn't work on a machine, the same page offers **Install f
 builds from this repo with the laptop's own Node.js 22+ and tmux (installing them if needed).
 
 The bundle includes its own Node.js and tmux. Updates: **`ra update`**. Health check:
-**`ra doctor`**. Undo everything: **`ra teardown [--purge]`**.
+**`ra doctor`**. Remove everything (including the laptop from your account): **`ra uninstall`**.
 
 On Linux the daemon runs as a systemd user service. Without systemd (some containers, WSL) it
 starts in the background, and `ra serve` brings it back after a reboot. **Windows** is planned
@@ -109,7 +109,7 @@ folder itself.
   laptop → **Pair this device**. The laptop shows a window (or run `ra approve` in its terminal);
   check that it shows the same 6-digit code as the phone, then approve.
 - **Rename, unpair or remove a laptop:** open it on the website → *Laptop settings*. *Remove from
-  account* also works for laptops that are off or gone; clean up the laptop itself with `ra teardown`.
+  account* also works for laptops that are off or gone; to remove it from the laptop itself too, run `ra uninstall` there (that also removes it from the account).
 - **Reinstalling or re-linking** the same laptop (`ra setup`, `ra cloud login`, or the install command
   again) updates its existing entry instead of adding a duplicate, and paired phones keep working.
 
@@ -133,8 +133,12 @@ Details are in [docs/CLOUD.md](docs/CLOUD.md#security-model).
 
 ## Commands
 
+`ra help` lists every command; the website has the same list under **Help**, with copy buttons
+and how-tos.
+
 ```
-ra setup | doctor | teardown          set up, check, undo
+ra setup | doctor | update            set up, check, update
+ra teardown | uninstall               undo setup (keeps the app) | remove everything
 ra <cmd> | run | ls | attach | kill   sessions
 ra pair | devices | revoke <id>       phones (or "Pair this device" on the website)
 ra approve | deny                     answer a "Pair this device" request from the website
@@ -170,7 +174,8 @@ npm run relay:deploy   # deploy the relay (Cloudflare)
 
 Layout:
 - `src/cli.ts`: the `ra` command.
-- `src/setup.ts`: setup, doctor and teardown.
+- `src/setup.ts`: setup, doctor, teardown and uninstall.
+- `src/shared/commands.ts`: every command, for `ra help` and the website's Help page.
 - `src/server/`: the daemon (admin socket, session status, audit log).
 - `src/cloud/`: relay connector, pairing (QR, install token, approval on the laptop) and linking.
 - `src/shared/e2e.ts`: end-to-end encryption.

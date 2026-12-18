@@ -9,6 +9,7 @@ import { openLaunchForm } from "../src/launch";
 import { conversationSection, openConversation, type ConvSummary } from "../src/conversations";
 import { deletePairing, getPairing } from "./keystore";
 import { randomB64u } from "../../src/shared/e2e";
+import { COMMAND_GROUPS } from "../../src/shared/commands";
 
 interface Machine {
   id: string;
@@ -169,7 +170,8 @@ function authView(reason?: string, mode: AuthMode = "signin", emailEnabled = tru
       h("p", { class: "muted" }, reason ?? "Watch and control terminal sessions on your laptop from your phone. End-to-end encrypted: this website can't read or type into your sessions."),
       mode === "recover" ? null : tabs,
       ...body,
-      status
+      status,
+      h("p", { class: "muted small", style: "margin-top:24px" }, h("a", { href: "#/help" }, "How it works & commands"))
     )
   );
 }
@@ -252,6 +254,70 @@ function needAuth(reason: string) {
 // ---------------------------------------------------------------------------
 // Laptops on this account
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Help: how-tos and every ra command (same list as `ra help`)
+// ---------------------------------------------------------------------------
+const WEBSITE_HELP: { title: string; how: string }[] = [
+  { title: "Add a laptop", how: "Laptops → + Add a laptop → name it → copy the command into the laptop's Terminal. This device pairs itself." },
+  { title: "Pair another phone", how: "On that phone: sign in → tap the laptop → Pair this device. Approve on the laptop after checking the 6-digit code matches." },
+  { title: "Type into a session", how: "Open the session → Control → fingerprint / face. Control lasts 10 minutes." },
+  { title: "Start a session", how: "Open the laptop → + New → pick a program and an allowed folder." },
+  { title: "Rename, unpair or remove a laptop", how: "Open the laptop → Laptop settings (at the bottom)." },
+  { title: "Lost your passkey", how: "Sign in → Lost your passkey? → emailed code → create a new one. Then Pair this device again on each laptop." },
+  { title: "Uninstall from a laptop", how: "Run ra uninstall in its Terminal: it also removes the laptop from your account." },
+];
+
+function helpView(signedIn: boolean) {
+  const copyBtn = (text: string) => {
+    const b = h("button", { class: "ghost small copy", "aria-label": `Copy ${text}` }, "Copy");
+    b.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        b.textContent = "Copied ✓";
+      } catch {
+        b.textContent = "Select it";
+      }
+      setTimeout(() => (b.textContent = "Copy"), 1500);
+    };
+    return b;
+  };
+  const rows: { el: HTMLElement; text: string }[] = [];
+  const groups = COMMAND_GROUPS.map((g) => {
+    const items = g.items.map((i) => {
+      // Copy the runnable part: placeholders like <name> and [optional] bits are for reading.
+      const runnable = i.cmd.replace(/\s*\[[^\]]*\]/g, "").replace(/\s*<[^>]*>.*$/, "").replace(/\|.*$/, "").trim();
+      const el = h("div", { class: "cmd-row" }, h("div", { class: "cmd-line" }, h("code", {}, i.cmd), copyBtn(runnable)), h("p", { class: "muted small" }, i.desc));
+      rows.push({ el, text: `${i.cmd} ${i.desc} ${g.title}`.toLowerCase() });
+      return el;
+    });
+    const sec = h("section", { class: "help-group" }, h("h2", { class: "section-title" }, g.title), g.intro ? h("p", { class: "muted small" }, g.intro) : null, ...items);
+    return { sec, items };
+  });
+  const filter = h("input", { type: "search", placeholder: "Search commands (e.g. pair, update, remove)", "aria-label": "Search commands" }) as HTMLInputElement;
+  const none = h("p", { class: "muted hidden" }, "No command matches. Try another word, or run ra help on the laptop.");
+  filter.oninput = () => {
+    const q = filter.value.trim().toLowerCase();
+    for (const r of rows) r.el.classList.toggle("hidden", !!q && !r.text.includes(q));
+    for (const g of groups) g.sec.classList.toggle("hidden", g.items.every((el) => el.classList.contains("hidden")));
+    none.classList.toggle("hidden", rows.some((r) => !r.el.classList.contains("hidden")));
+  };
+  mount(
+    h(
+      "div",
+      { class: "page" },
+      h("header", { class: "bar" }, h("a", { class: "back", href: "#/" }, "‹"), h("h1", {}, "Help")),
+      h("h2", { class: "section-title" }, "On this website"),
+      h("div", { class: "help-how" }, ...WEBSITE_HELP.map((x) => h("div", { class: "card" }, h("strong", {}, x.title), h("p", { class: "muted small" }, x.how)))),
+      h("h2", { class: "section-title", style: "margin-top:28px" }, "Commands on the laptop"),
+      h("p", { class: "muted small" }, "Type these in the laptop's Terminal. ", h("code", {}, "ra help"), " shows the same list there."),
+      filter,
+      none,
+      ...groups.map((g) => g.sec),
+      h("footer", { class: "muted small foot" }, h("a", { href: "#/" }, signedIn ? "‹ Back to your laptops" : "‹ Sign in"))
+    )
+  );
+}
+
 async function machinesView(me: Me) {
   const ms = me.machines ?? [];
   const cards = await Promise.all(
@@ -281,6 +347,7 @@ async function machinesView(me: Me) {
         { class: "bar" },
         h("h1", {}, "Laptops"),
         h("span", { class: "spacer" }),
+        h("a", { href: "#/help" }, h("button", { class: "ghost small" }, "Help")),
         h("a", { href: "#/account" }, h("button", { class: "ghost small" }, "Account"))
       ),
       !me.user!.email && h("a", { href: "#/account", class: "card status-waiting", style: "display:block;margin-bottom:10px" }, h("strong", {}, "Add a recovery email"), h("div", { class: "muted small" }, "Without one, losing your passkey means losing the account.")),
@@ -525,7 +592,7 @@ async function sessionsView(machineId: string, me: Me) {
       list,
       convBox,
       laptopSettings(machineId, m.name, true),
-      h("footer", { class: "muted small foot" }, "🔒 end-to-end encrypted · start sessions on the laptop with ", h("code", {}, "ra <command>"))
+      h("footer", { class: "muted small foot" }, "🔒 end-to-end encrypted · start sessions on the laptop with ", h("code", {}, "ra <command>"), " · ", h("a", { href: "#/help" }, "Commands & help"))
     )
   );
 
@@ -814,6 +881,7 @@ async function route() {
   } catch (e) {
     return mount(h("main", { class: "center" }, errorBox(e)));
   }
+  if (path === "/help") return helpView(!!me.user);
   if (!me.user) {
     if (path === "/link") return needAuth("Sign in (or create an account) to link your laptop.");
     if (path === "/pair") return needAuth("Sign in to the account your laptop is linked to, then pairing continues.");

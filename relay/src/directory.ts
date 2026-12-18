@@ -503,6 +503,14 @@ export class Directory extends DurableObject {
     return { ok: true, name: clean };
   }
 
+  /** A laptop removing itself (ra uninstall): it proves it is that laptop with its token. */
+  async forgetMachine(prev: { machineId?: string; token?: string } | undefined) {
+    const known = await this.provenMachine(prev);
+    if (!known) return { ok: false, machineId: "" };
+    this.sql.exec("DELETE FROM machines WHERE id = ?", known.id);
+    return { ok: true, machineId: known.id };
+  }
+
   async deleteMachine(userId: string, machineId: string) {
     const n = this.sql.exec("DELETE FROM machines WHERE id = ? AND user_id = ?", machineId, userId).rowsWritten;
     return { ok: n > 0 };

@@ -100,6 +100,13 @@ try {
   await click("button.primary", "Verify code");
   check(await waitFor(async () => (await text()).includes("Laptops"), 20000), "sign up: email code + passkey");
 
+  // ---------- 1b. Help: every ra command on the website ----------
+  check(await click("a[href='#/help'] button", "Help"), "the laptops page has a Help button");
+  check(await waitFor(async () => { const t = await text(); return t.includes("Pair another phone") && t.includes("ra uninstall") && t.includes("ra approve"); }), "Help shows how-tos and the laptop commands (same list as ra help)");
+  await js(`(() => { const i = document.querySelector('input[type="search"]'); i.value = "kill switch"; i.dispatchEvent(new Event("input")); })()`);
+  const visibleCmds = () => js(`[...document.querySelectorAll(".cmd-row:not(.hidden) code")].map((c) => c.textContent).join("|")`);
+  check(await waitFor(async () => (await visibleCmds()) === "ra lock"), "searching Help narrows the commands");
+
   // ---------- 2. link the laptop (ra cloud login) ----------
   // New-user path: the setup wizard (throwaway HOME, so real shell files are untouched;
   // --no-service so the real launchd service is untouched).

@@ -16,6 +16,7 @@ const check = (c, m) => { console.log(`${c ? "PASS" : "FAIL"}  ${m}`); if (!c) f
 /** A fake relay: /api/me, and /api/link/redeem answering with the next queued machine. */
 function fakeRelay() {
   const queue = [];
+  const forgotten = [];
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (d) => (body += d));
@@ -23,11 +24,12 @@ function fakeRelay() {
       res.setHeader("content-type", "application/json");
       if (req.url === "/api/me") return res.end(JSON.stringify({ user: null }));
       if (req.url === "/api/link/redeem") return res.end(JSON.stringify(queue.shift()));
+      if (req.url === "/api/link/forget") return forgotten.push(JSON.parse(body)), res.end(JSON.stringify({ ok: true }));
       res.statusCode = 404;
       res.end("{}");
     });
   });
-  return new Promise((r) => server.listen(0, "127.0.0.1", () => r({ server, url: `http://localhost:${server.address().port}`, queue })));
+  return new Promise((r) => server.listen(0, "127.0.0.1", () => r({ server, url: `http://localhost:${server.address().port}`, queue, forgotten })));
 }
 
 const A = await fakeRelay();
@@ -69,6 +71,31 @@ try {
   B.queue.push({ machineId: "m9", token: "t9", name: "Mac" });
   const c4 = await link.redeemLinkCode(B.url, "EEEEE-EEEEE", "Mac");
   check(c4.relay === B.url && store.loadDevices().length === 0 && !!link.lastBackup && fs.existsSync(path.join(link.lastBackup, "cloud-devices.json")), "moving to another relay (once confirmed) backs up, then clears the old pairings");
+
+  // ---------- ra uninstall: one command removes everything ----------
+  const H = fs.mkdtempSync(path.join(os.tmpdir(), "ra-uninst-"));
+  const RAH = path.join(H, ".remote-assistant");
+  fs.mkdirSync(path.join(RAH, "app/versions/1/bin"), { recursive: true });
+  fs.writeFileSync(path.join(RAH, "app/versions/1/bin/ra"), "#!/bin/sh\n");
+  fs.symlinkSync("versions/1", path.join(RAH, "app/current"));
+  fs.mkdirSync(path.join(H, ".local/bin"), { recursive: true });
+  fs.symlinkSync(path.join(RAH, "app/current/bin/ra"), path.join(H, ".local/bin/ra"));
+  fs.writeFileSync(path.join(H, ".local/bin/uv"), "other tool");
+  fs.writeFileSync(path.join(RAH, "cloud.json"), JSON.stringify({ relay: A.url, machineId: "m7", machineName: "Mac", token: "tok7", machineKey: c1.machineKey }));
+  fs.writeFileSync(path.join(H, ".zshrc"), 'export FOO=1\n# >>> remote-assistant >>>\ncommand -v ra >/dev/null && eval "$(ra shell-init)"\n# <<< remote-assistant <<<\nexport PATH="$HOME/.local/bin:$PATH"  # remote-assistant PATH\n');
+  const { RA_HOME: _drop, ...baseEnv } = process.env;
+  const un = await new Promise((r) => {
+    const p = execFile("node", [path.join(ROOT, "dist/cli.js"), "uninstall", "--yes"], { env: { ...baseEnv, HOME: H, SHELL: "/bin/zsh", RA_TMUX_SOCKET: `ra-uninst-${process.pid}` } }, (_e, so, se) => r(String(so) + String(se)));
+    p.stdin.end();
+  });
+  check(A.forgotten.length === 1 && A.forgotten[0].machine?.machineId === "m7" && A.forgotten[0].machine?.token === "tok7", "ra uninstall removes the laptop from the account (proven by its own token)");
+  check(!fs.existsSync(RAH), "…deletes ~/.remote-assistant (app, settings, audit log)");
+  check(!fs.existsSync(path.join(H, ".local/bin/ra")) && fs.existsSync(path.join(H, ".local/bin/uv")), "…removes the ra command, and nothing else in ~/.local/bin");
+  const rc = fs.readFileSync(path.join(H, ".zshrc"), "utf8");
+  check(!rc.includes("ra shell-init") && rc.includes("export FOO=1") && rc.includes("remote-assistant PATH"), "…removes the shell integration, keeps the rest of .zshrc (and ~/.local/bin on PATH, which other tools use)");
+  check(un.includes("is uninstalled") && un.includes("Left ~/.local/bin on your PATH"), "…and says it's done");
+  if (failures) console.log(un);
+  fs.rmSync(H, { recursive: true, force: true });
 } catch (e) {
   console.error(e);
   failures++;

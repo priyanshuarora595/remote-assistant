@@ -143,6 +143,13 @@ async function route(req: Request, env: Env, url: URL, rp: Rp): Promise<Response
     const b = await body();
     return json(await dir.inviteRedeem(String(b.code ?? ""), String(b.name ?? "laptop"), b.replace));
   }
+  // The laptop removes itself from its account (ra uninstall), proven by its own token.
+  if (path === "/api/link/forget" && req.method === "POST") {
+    await limit("link-forget", 20, 600);
+    const r = await dir.forgetMachine((await body()).machine);
+    if (r.ok) await env.MACHINE.get(env.MACHINE.idFromName(r.machineId)).evict().catch(() => {});
+    return json({ ok: r.ok });
+  }
   if (path === "/api/link/poll" && req.method === "POST") {
     await limit("link-poll", 120, 60);
     return json(await dir.linkPoll(String((await body()).pollSecret ?? "")));

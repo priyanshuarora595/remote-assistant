@@ -172,11 +172,14 @@ WantedBy=default.target
 }
 
 export function uninstallService(): void {
+  // Only touch a service this install created (its file is under this HOME): never another install's.
   if (process.platform === "darwin") {
+    if (!fs.existsSync(servicePlist())) return;
     try { execFileSync("launchctl", ["bootout", `${domain()}/${SERVICE_LABEL}`], { stdio: "ignore" }); } catch {}
     try { fs.unlinkSync(servicePlist()); } catch {}
     return;
   }
+  if (!fs.existsSync(systemdUnitPath())) return;
   try { execFileSync("systemctl", ["--user", "disable", "--now", SYSTEMD_UNIT], { stdio: "ignore" }); } catch {}
   try { fs.unlinkSync(systemdUnitPath()); } catch {}
   try { execFileSync("systemctl", ["--user", "daemon-reload"], { stdio: "ignore" }); } catch {}

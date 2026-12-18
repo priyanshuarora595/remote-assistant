@@ -107,7 +107,7 @@ Passkeys work on `localhost` in a desktop browser.
 | **Sign-up** | Username + email. A 6-digit code is emailed, and entering it proves the address is yours. Then you create a passkey (fingerprint / face). Each email can belong to only one account. |
 | **Sign-in** | Passkey only. No password exists. |
 | **Lost passkey** | *Lost your passkey?* → emailed code → create a new passkey. Old passkeys stop working, every browser signed in before is signed out, and a notice is emailed. Laptops keep their phone pairings. A *new* phone (or one whose passkey was deleted) pairs with *Pair this device* on the website, which someone at the laptop must approve, because email access alone never reaches a laptop. |
-| **Delete account** | *Account* → *Delete my account*. Needs: signed in + emailed code + typing your username. It removes the account, passkeys and linked laptops from the relay, disconnects those laptops immediately, and emails a confirmation. Laptops keep their local files until `ra cloud logout`. |
+| **Delete account** | *Account* → *Delete my account*. Needs: signed in + emailed code + typing your username. It removes the account, passkeys and linked laptops from the relay, disconnects those laptops immediately, and emails a confirmation. Laptops keep their local files until `ra uninstall` (or `ra cloud logout`). |
 | **Older accounts without an email** | The app asks you to add one (*Account* page, verified by code). |
 
 **Codes:**

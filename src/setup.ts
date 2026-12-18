@@ -1,6 +1,8 @@
 /** `ra setup` (guided install), `ra doctor` (health check), `ra teardown` (undo). */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import readline from "node:readline";
 import readlinePromises from "node:readline/promises";
 import qrcode from "qrcode-terminal";
@@ -8,7 +10,7 @@ import { loadConfig, saveConfig, paths } from "./config.js";
 import { listSessions, SOCKET, TMUX_BIN, tmuxVersion } from "./tmux.js";
 import * as integ from "./integrations.js";
 import { loadCloud, removeCloud } from "./cloud/store.js";
-import { checkRelay, defaultMachineName, lastBackup, linkLaptop, linkedElsewhere, redeemLinkCode } from "./cloud/link.js";
+import { checkRelay, defaultMachineName, lastBackup, linkLaptop, linkedElsewhere, redeemLinkCode, relayPost } from "./cloud/link.js";
 import { listProjects, suggestedRoots, tilde } from "./projects.js";
 import { claudeProjectDirs } from "./conversations.js";
 import { admin, CLI_PATH, commandExists, daemonStatus, installService, serviceInstalledFor, serviceKind, startDetached, uninstallService, waitForDaemon } from "./system.js";
@@ -346,30 +348,107 @@ export async function doctor() {
 // ---------------------------------------------------------------------------
 // ra teardown
 // ---------------------------------------------------------------------------
+/** Stops a daemon that runs without a service (started by setup in the background, or `ra serve`). */
+async function stopDaemon(): Promise<void> {
+  let pid = 0;
+  try {
+    pid = Number(fs.readFileSync(paths.pidFile, "utf8").trim());
+  } catch {
+    return;
+  }
+  if (!pid || pid === process.pid) return;
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    return; // not running
+  }
+  for (let i = 0; i < 30; i++) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return;
+    }
+    await sleep(100);
+  }
+}
+
+/** The `ra` command the installers put in ~/.local/bin, if it belongs to this install. */
+function installedCommand(): string | null {
+  const bin = path.join(os.homedir(), ".local/bin/ra");
+  try {
+    const st = fs.lstatSync(bin);
+    if (st.isSymbolicLink()) return path.resolve(path.dirname(bin), fs.readlinkSync(bin)).startsWith(paths.home + path.sep) ? bin : null;
+    return fs.readFileSync(bin, "utf8").includes("remote-assistant (installed from source)") ? bin : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `ra teardown`: stop and remove the service, shell and agent integrations (keeps the app and data).
+ * `ra teardown --purge` / `ra uninstall`: everything, including the laptop's entry on the relay, its
+ * data folder and the `ra` command, so nothing else needs doing.
+ */
 export async function teardown(argv: string[]) {
   const o: Opts = { yes: argv.includes("--yes") || argv.includes("-y") };
   const purge = argv.includes("--purge");
-  console.log(bold("\nremote-assistant teardown\n"));
-  if (!(await ask(o, "Stop the daemon and remove everything ra setup installed?", false))) return;
+  const c = loadCloud();
+  console.log(bold(purge ? "\nremote-assistant uninstall\n" : "\nremote-assistant teardown\n"));
+  if (purge) {
+    info("This removes:");
+    info("· the background daemon and its login service");
+    info("· the shell integration and the Claude Code / Codex hooks");
+    if (c) info(`· this laptop ("${c.machineName}") from your account on ${c.relay}, and its paired phones`);
+    info(`· ${tilde(paths.home)}: the app, settings and audit log`);
+    if (installedCommand()) info("· the ra command");
+    if (!o.yes && !(await ask(o, "Uninstall remote-assistant from this laptop?", false))) return;
+  } else if (!o.yes && !(await ask(o, "Stop the daemon and remove what ra setup installed? (the app and its data stay; ra uninstall removes everything)", false))) return;
 
   uninstallService();
-  ok("daemon service removed");
+  await stopDaemon();
+  ok("background daemon stopped, login service removed");
   if (integ.removeShell()) ok(`shell integration removed from ${integ.shellRcFile()}`);
   if (integ.removeClaudeHooks()) ok("Claude Code hooks removed");
   if (integ.removeCodexNotify()) ok("Codex notify removed");
-  const c = loadCloud();
-  if (c && (await ask(o, `Unlink this laptop from ${c.relay} and forget its paired phones?`, false))) {
+
+  if (c && (purge || (await ask(o, `Unlink this laptop from ${c.relay} and forget its paired phones?`, false)))) {
+    // Remove it from the account too, so the website doesn't keep an offline entry.
+    const gone = await relayPost(c.relay, "/api/link/forget", { machine: { machineId: c.machineId, token: c.token } }).then((r) => !!r.ok, () => false);
+    gone
+      ? ok(`"${c.machineName}" removed from your account on ${c.relay}`)
+      : warn(`Couldn't remove "${c.machineName}" from your account (relay unreachable?). On the website: open it → Laptop settings → Remove from account.`);
     removeCloud();
-    ok("unlinked (also remove the laptop from your account on the website)");
+    ok("unlinked; paired phones forgotten");
   }
+
   const sessions = listSessions();
-  if (sessions.length && (await ask(o, `End ${sessions.length} running ra session(s) (${sessions.map((s) => s.name).join(", ")})?`, false))) {
+  if (sessions.length && (await ask(o, `End ${sessions.length} running ra session(s) (${sessions.map((x) => x.name).join(", ")})?`, false))) {
     spawnSync(TMUX_BIN, ["-L", SOCKET, "kill-server"], { stdio: "ignore" });
     ok("sessions ended");
   }
-  if (purge && (await ask(o, `Delete ${paths.home} (config, cloud link, paired phones, audit log)?`, false))) {
-    fs.rmSync(paths.home, { recursive: true, force: true });
-    ok(`${paths.home} deleted`);
-  } else info(dim(`kept ${paths.home} — use --purge to delete it`));
-  info(dim("To remove the `ra` command: npm unlink -g remote-assistant"));
+
+  if (!purge) {
+    info(dim(`kept ${tilde(paths.home)} and the ra command — ra uninstall removes everything`));
+    return;
+  }
+  const cmd = installedCommand();
+  fs.rmSync(paths.home, { recursive: true, force: true });
+  ok(`${tilde(paths.home)} deleted`);
+  if (cmd) {
+    fs.rmSync(cmd, { force: true });
+    ok(`${tilde(cmd)} removed`);
+  } else if (!CLI_PATH.startsWith(paths.home + path.sep)) {
+    // A developer install (npm link from a checkout): the checkout is theirs to keep or delete.
+    info(dim(`This ra runs from ${tilde(path.dirname(path.dirname(CLI_PATH)))}: remove the command with  npm unlink -g remote-assistant`));
+  }
+  const rcs = [".zshrc", ".bash_profile", ".bashrc", ".profile"].map((f) => path.join(os.homedir(), f));
+  const withPath = rcs.filter((f) => {
+    try {
+      return fs.readFileSync(f, "utf8").includes("# remote-assistant PATH");
+    } catch {
+      return false;
+    }
+  });
+  if (withPath.length) info(dim(`Left ~/.local/bin on your PATH (${withPath.map(tilde).join(", ")}; other tools may use it). Delete the line marked "remote-assistant PATH" if you don't need it.`));
+  console.log(`\n${bold(green("remote-assistant is uninstalled."))} Open a new terminal tab to finish.\n`);
 }
