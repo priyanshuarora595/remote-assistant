@@ -52,10 +52,22 @@ export async function startServer() {
   });
 
   admin.post("/cloud/reload", async () => (await reloadCloud(), { ok: true, cloud: cloud.current?.status() ?? null }));
-  admin.post<{ Body: { name?: string } }>("/cloud/pair", async (req, reply) => {
+  admin.post<{ Body: { name?: string; pid?: string; secret?: string } }>("/cloud/pair", async (req, reply) => {
     if (!cloud.current) return reply.code(409).send({ error: "not linked to a relay (run: ra setup)" });
     if (isLocked()) return reply.code(423).send({ error: "locked (run: ra unlock)" });
-    return cloud.current.createPairing(req.body?.name || "phone");
+    const given = req.body?.pid && req.body?.secret ? { pid: req.body.pid, secret: req.body.secret } : undefined;
+    try {
+      return cloud.current.createPairing(req.body?.name || "phone", given);
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+  admin.get("/cloud/requests", async () => cloud.current?.pendingRequests() ?? []);
+  admin.post<{ Params: { id: string; action: string } }>("/cloud/requests/:id/:action", async (req, reply) => {
+    if (!cloud.current) return reply.code(409).send({ error: "not linked to a relay" });
+    const { id, action } = req.params;
+    const ok = action === "approve" ? await cloud.current.approveRequest(id) : action === "deny" ? cloud.current.denyRequest(id) : false;
+    return ok ? { ok: true } : reply.code(404).send({ error: "no such pending request (it may have expired)" });
   });
   admin.get("/cloud/devices", async () => loadDevices().map(({ id, name, createdAt, lastUsedAt }) => ({ id, name, createdAt, lastUsedAt })));
   admin.delete<{ Params: { id: string } }>("/cloud/devices/:id", async (req, reply) => {

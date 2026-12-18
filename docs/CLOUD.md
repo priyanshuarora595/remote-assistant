@@ -105,7 +105,7 @@ Passkeys work on `localhost` in a desktop browser.
 |---|---|
 | **Sign-up** | Username + email. A 6-digit code is emailed, and entering it proves the address is yours. Then you create a passkey (fingerprint / face). Each email can belong to only one account. |
 | **Sign-in** | Passkey only. No password exists. |
-| **Lost passkey** | *Lost your passkey?* → emailed code → create a new passkey. Old passkeys stop working, every browser signed in before is signed out, and a notice is emailed. Laptops keep their phone pairings. A *new* phone needs `ra pair` on the laptop, because email access alone never reaches a laptop. |
+| **Lost passkey** | *Lost your passkey?* → emailed code → create a new passkey. Old passkeys stop working, every browser signed in before is signed out, and a notice is emailed. Laptops keep their phone pairings. A *new* phone (or one whose passkey was deleted) pairs with *Pair this device* on the website, which someone at the laptop must approve, because email access alone never reaches a laptop. |
 | **Delete account** | *Account* → *Delete my account*. Needs: signed in + emailed code + typing your username. It removes the account, passkeys and linked laptops from the relay, disconnects those laptops immediately, and emails a confirmation. Laptops keep their local files until `ra cloud logout`. |
 | **Older accounts without an email** | The app asks you to add one (*Account* page, verified by code). |
 
@@ -154,7 +154,7 @@ Phone (web app)  ──wss──►  Relay (Worker + Durable Objects)  ◄──
 |---|---|
 | see which account owns which laptops, and when they're online | yes |
 | read terminal output, typed input or Claude conversations | **no**: AES-256-GCM keys come from ECDH between the phone's and laptop's keys |
-| pair a new phone with your laptop | **no**: pairing needs a one-time secret that only the laptop's terminal shows, in the QR's `#fragment`, which browsers never send to servers |
+| pair a new phone with your laptop | **no**: pairing needs either a one-time secret the relay never sees (the QR's `#fragment`, or the token your browser added to the install command), or **approval at the laptop** after checking a 6-digit code. That code is derived from both devices' keys with a commit-reveal exchange, so a relay that swaps in its own keys makes the two screens show different codes (a 1-in-a-million guess per try, and the laptop allows 6 requests an hour) |
 | grant typing, start sessions, or resume conversations | **no**: the laptop itself verifies a passkey check first |
 | impersonate your laptop to your phone | **no**: the phone pins the laptop's key from the QR |
 | block or delay traffic | yes (detected, not preventable) |
@@ -191,8 +191,11 @@ Cloudflare's pricing page before inviting many people.
 | Phone: *This laptop was removed from your account* | The laptop or account was deleted on the website. On the laptop: `ra setup` to link again |
 | Phone: stuck at *Connecting securely…* | The laptop reconnects automatically within about 2 min. To speed it up: `ra service restart`. Check with `ra doctor`. |
 | Phone: *Laptop is offline* | The laptop is asleep or the daemon isn't running: `ra doctor` |
-| Phone: *doesn't recognise this phone* | It was unpaired (`ra revoke`) or the laptop was re-linked. Run `ra pair` again. |
-| Pairing: *Pairing failed or expired* | The QR is single-use and expires in 10 minutes. Run `ra pair` again. |
+| Phone: *doesn't recognise this device* | It was unpaired (`ra revoke`). Tap **Pair this device again** and approve on the laptop. |
+| *Pair this device*: no window appears on the laptop | No desktop session (SSH, Linux without zenity). Run `ra approve` in the laptop's terminal. Requests expire after 2 minutes. |
+| Pairing: *Pairing failed or expired* | The QR is single-use and expires in 10 minutes. Run `ra pair` again, or use *Pair this device* on the website. |
+| Two laptops with the same name | Left over from versions before 0.2, where re-linking added a new entry. Open the stale one (it stays offline) → *Remove from account*. Re-linking now updates the existing entry. |
+| Install page: *couldn't pair automatically* | Keep the *Add a laptop* page open until the install finishes. Otherwise tap **Pair this device** and approve on the laptop. |
 | + New: *outside the folders the phone may use* | Allow it on the laptop: `ra projects add <folder>` |
 
 ## Before inviting other people

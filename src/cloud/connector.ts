@@ -25,6 +25,7 @@ import { attachPty, attention, clampSize, listWithStatus } from "../server/sessi
 import * as e2e from "../shared/e2e.js";
 import { listConversations, readConversation, resumeConversation } from "../conversations.js";
 import { LaunchError, launchOptions, startSession } from "../launch.js";
+import { approvalUiAvailable, askApproval } from "./approve.js";
 import { loadCloud, loadDevices, saveDevices, type CloudConfig, type CloudDevice } from "./store.js";
 
 const PAIR_TTL = 10 * 60_000;
@@ -42,8 +43,24 @@ interface Pairing {
   name: string;
   expiresAt: number;
   /** Filled in once a phone starts redeeming it. */
-  step?: { dpub: string; nM: string; challenge: string; userId: string };
+  step?: { dpub: string; nM: string; challenge: string; userId: string; deviceName: string };
 }
+
+interface PairRequest {
+  rid: string;
+  cid: string;
+  name: string;
+  commit: string;
+  nM: string;
+  createdAt: number;
+  state: "hello" | "waiting" | "approved";
+  dpub?: string;
+  code?: string;
+  key?: string;
+  challenge?: string;
+}
+
+const REQUEST_TTL = 2 * 60_000;
 
 interface Client {
   cid: string;
@@ -60,6 +77,7 @@ interface Client {
   writeTimer?: NodeJS.Timeout;
   stepupChallenge?: string;
   pairingPid?: string;
+  requestId?: string;
   closed: boolean;
 }
 
@@ -74,6 +92,9 @@ export class CloudConnector {
   private relayEchoesHeartbeat = false;
   private clients = new Map<string, Client>();
   private pairings = new Map<string, Pairing>();
+  /** Pairing requests made from the website, waiting for approval on this laptop (at most one). */
+  private requests = new Map<string, PairRequest>();
+  private requestTimes: number[] = [];
   /** deviceId -> control granted until (ms). */
   private grants = new Map<string, number>();
   private machineKey!: { priv: CryptoKey; pub: string };
@@ -238,6 +259,8 @@ export class CloudConnector {
   }
 
   private cleanup(c: Client) {
+    // A phone that leaves cancels its pairing request.
+    for (const [rid, r] of this.requests) if (r.cid === c.cid) this.requests.delete(rid);
     c.closed = true;
     clearTimeout(c.flushTimer);
     clearTimeout(c.writeTimer);
@@ -259,6 +282,7 @@ export class CloudConnector {
     const body = frame.slice(1);
     if (kind === "H" && !c.channel) return this.onHello(c, JSON.parse(body));
     if (kind === "P" && !c.channel) return this.onPair(c, JSON.parse(body));
+    if (kind === "R" && !c.channel) return this.onRequest(c, JSON.parse(body));
     if (kind === "E" && c.channel) return this.onMessage(c, await c.channel.open(body));
     throw new Error(`unexpected frame ${kind}`);
   }
@@ -427,10 +451,16 @@ export class CloudConnector {
   }
 
   // ---------------- pairing ----------------
-  createPairing(name: string) {
+  /**
+   * A one-time pairing. Normally pid + secret are random and travel to the phone in a QR code; with
+   * `given`, they came from the browser that created the install command (generated there, pasted
+   * into this laptop's terminal, never sent to the relay), so that browser can pair automatically.
+   */
+  createPairing(name: string, given?: { pid: string; secret: string }) {
     const now = Date.now();
     for (const [k, p] of this.pairings) if (p.expiresAt < now) this.pairings.delete(k);
-    const p: Pairing = { pid: rand(9), secret: rand(32), name: name.slice(0, 60), expiresAt: now + PAIR_TTL };
+    if (given && (!/^[A-Za-z0-9_-]{8,32}$/.test(given.pid) || !/^[A-Za-z0-9_-]{43}$/.test(given.secret))) throw new Error("bad pairing token");
+    const p: Pairing = { pid: given?.pid ?? rand(9), secret: given?.secret ?? rand(32), name: name.slice(0, 60), expiresAt: now + PAIR_TTL };
     this.pairings.set(p.pid, p);
     audit("cloud-pairing-created", { name: p.name });
     const q = new URLSearchParams({ m: this.cloud.machineId, k: this.machineKey.pub, p: p.pid, s: p.secret, n: this.cloud.machineName });
@@ -449,7 +479,11 @@ export class CloudConnector {
 
     if (m.t === "pair") {
       if (p.step) return fail("pairing already in progress");
-      if (!(await e2e.pairMacOk(p.secret, m.mac, "p1", p.pid, this.machineKey.pub, m.dpub, m.name, m.n))) return fail("bad p1 mac");
+      // From a QR the phone already has our key and MACs it; with an install token it sends "" and
+      // learns the key from our reply below, which is MAC'd with the shared secret (the relay can't forge it).
+      const k = typeof m.k === "string" ? m.k : this.machineKey.pub;
+      if (k !== "" && k !== this.machineKey.pub) return fail("wrong laptop key");
+      if (!(await e2e.pairMacOk(p.secret, m.mac, "p1", p.pid, k, m.dpub, m.name, m.n))) return fail("bad p1 mac");
       const userId = rand(16);
       const options = await generateRegistrationOptions({
         rpName: "Remote Assistant",
@@ -461,10 +495,12 @@ export class CloudConnector {
       });
       const nM = rand(16);
       const optionsJson = JSON.stringify(options);
-      p.step = { dpub: String(m.dpub), nM, challenge: options.challenge, userId };
+      // The name the person typed on the phone (covered by the p1 MAC) wins over the laptop-side default.
+      const deviceName = String(m.name ?? "").trim().slice(0, 60);
+      p.step = { dpub: String(m.dpub), nM, challenge: options.challenge, userId, deviceName };
       c.pairingPid = p.pid;
       const mac = await e2e.pairMac(p.secret, "p2", p.pid, this.machineKey.pub, p.step.dpub, String(m.n), nM, optionsJson);
-      this.raw(c, `P${JSON.stringify({ t: "pair-options", options: optionsJson, n: nM, mac })}`);
+      this.raw(c, `P${JSON.stringify({ t: "pair-options", options: optionsJson, n: nM, k: this.machineKey.pub, mac })}`);
       return;
     }
 
@@ -487,7 +523,7 @@ export class CloudConnector {
       const cred = v.registrationInfo.credential;
       const device: CloudDevice = {
         id: rand(12),
-        name: p.name,
+        name: step.deviceName || p.name || "phone",
         dpub: step.dpub,
         cred: { id: cred.id, publicKey: Buffer.from(cred.publicKey).toString("base64url"), counter: cred.counter, transports: cred.transports },
         createdAt: Date.now(),
@@ -499,6 +535,122 @@ export class CloudConnector {
       return this.close(c, 1000);
     }
     return fail("unknown pairing message");
+  }
+
+  // ---------------- pairing requested from the website, approved on this laptop ----------------
+  private async onRequest(c: Client, m: any) {
+    const reply = (msg: object) => this.raw(c, `R${JSON.stringify(msg)}`);
+    const refuse = (error: string, code = 4403) => {
+      reply({ t: "req-err", error });
+      return this.close(c, code);
+    };
+
+    if (m?.t === "req") {
+      const now = Date.now();
+      this.requestTimes = this.requestTimes.filter((t) => now - t < 3_600_000);
+      for (const [rid, r] of this.requests) if (now - r.createdAt > REQUEST_TTL) this.requests.delete(rid);
+      if (this.requests.size) return refuse("Another device is already waiting for approval on this laptop. Try again in a couple of minutes.");
+      if (this.requestTimes.length >= 6) return refuse("Too many pairing requests this hour. Try again later.");
+      if (typeof m.commit !== "string" || m.commit.length > 64) return refuse("bad request");
+      this.requestTimes.push(now);
+      const name = String(m.name ?? "").replace(/[^\p{L}\p{N} ._'-]/gu, "").trim().slice(0, 40) || "a device";
+      const rid = rand(9);
+      const nM = rand(16);
+      this.requests.set(rid, { rid, cid: c.cid, name, commit: m.commit, nM, createdAt: now, state: "hello" });
+      c.requestId = rid;
+      return reply({ t: "req-hello", k: this.machineKey.pub, n: nM });
+    }
+
+    const r = c.requestId ? this.requests.get(c.requestId) : undefined;
+    if (!r || r.cid !== c.cid) return refuse("This pairing request expired. Start again.");
+
+    if (m?.t === "req-reveal" && r.state === "hello") {
+      const dpub = String(m.dpub ?? "");
+      const nP = String(m.n ?? "");
+      if (!(await e2e.repairCommitOk(r.commit, dpub, nP))) return refuse("Pairing check failed. Start again.");
+      try {
+        await e2e.importPublic(dpub);
+      } catch {
+        return refuse("bad request");
+      }
+      r.dpub = dpub;
+      r.code = await e2e.repairCode(this.machineKey.pub, dpub, r.nM, nP);
+      r.key = await e2e.repairKey(this.machineKey.priv, dpub, this.machineKey.pub, dpub, r.nM, nP);
+      r.state = "waiting";
+      audit("pair-request", { device: r.name, code: r.code });
+      reply({ t: "req-waiting", ui: approvalUiAvailable() ? "dialog" : "terminal", expiresInSeconds: REQUEST_TTL / 1000 });
+      // Ask the person at the laptop. The phone shows the same code; they must match.
+      askApproval(r.name, r.code, REQUEST_TTL).then((answer) => {
+        if (answer === "approve") this.approveRequest(r.rid).catch(() => {});
+        else if (answer === "deny") this.denyRequest(r.rid);
+      });
+      return;
+    }
+
+    if (m?.t === "req-finish" && r.state === "approved") {
+      const respJson = String(m.response ?? "");
+      if (!(await e2e.pairMacOk(r.key!, m.mac, "r-finish", r.nM, respJson))) return refuse("Pairing check failed. Start again.");
+      const v = await verifyRegistrationResponse({
+        response: JSON.parse(respJson),
+        expectedChallenge: r.challenge!,
+        expectedOrigin: this.rp.origin,
+        expectedRPID: this.rp.rpID,
+        requireUserVerification: true,
+      }).catch(() => null);
+      if (!v?.verified || !v.registrationInfo) return refuse("The passkey couldn't be verified.");
+      this.requests.delete(r.rid);
+      const cred = v.registrationInfo.credential;
+      const device: CloudDevice = {
+        id: rand(12),
+        name: r.name,
+        dpub: r.dpub!,
+        cred: { id: cred.id, publicKey: Buffer.from(cred.publicKey).toString("base64url"), counter: cred.counter, transports: cred.transports },
+        createdAt: Date.now(),
+      };
+      saveDevices([...loadDevices(), device]);
+      audit("device-enrolled", { device: device.name, id: device.id, via: "cloud", how: "approved on laptop", code: r.code });
+      reply({ t: "paired", deviceId: device.id, machineName: this.cloud.machineName, mac: await e2e.pairMac(r.key!, "r-paired", r.nM, device.id) });
+      return this.close(c, 1000);
+    }
+    return refuse("Unexpected pairing message. Start again.");
+  }
+
+  /** Pending website pairing requests (for `ra approve` and status). */
+  pendingRequests() {
+    return [...this.requests.values()].filter((r) => r.state === "waiting").map((r) => ({ id: r.rid, name: r.name, code: r.code, ageSeconds: Math.round((Date.now() - r.createdAt) / 1000) }));
+  }
+
+  async approveRequest(rid: string): Promise<boolean> {
+    const r = this.requests.get(rid);
+    const c = r && this.clients.get(r.cid);
+    if (!r || !c || r.state !== "waiting") return false;
+    const options = await generateRegistrationOptions({
+      rpName: "Remote Assistant",
+      rpID: this.rp.rpID,
+      userID: Buffer.from(rand(16), "base64url"),
+      userName: `${this.cloud.machineName} (laptop)`,
+      attestationType: "none",
+      authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
+    });
+    r.challenge = options.challenge;
+    r.state = "approved";
+    const optionsJson = JSON.stringify(options);
+    audit("pair-request-approved", { device: r.name, code: r.code });
+    this.raw(c, `R${JSON.stringify({ t: "req-approved", options: optionsJson, mac: await e2e.pairMac(r.key!, "r-approved", r.nM, optionsJson) })}`);
+    return true;
+  }
+
+  denyRequest(rid: string): boolean {
+    const r = this.requests.get(rid);
+    if (!r) return false;
+    this.requests.delete(rid);
+    audit("pair-request-denied", { device: r.name, code: r.code });
+    const c = this.clients.get(r.cid);
+    if (c) {
+      this.raw(c, `R${JSON.stringify({ t: "req-denied" })}`);
+      this.close(c, 4403);
+    }
+    return true;
   }
 
   // ---------------- devices ----------------

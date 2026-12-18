@@ -16,13 +16,14 @@ set -eu
 RELAY=${sq(relay)}
 BASE="\${RA_INSTALL_BASE:-${releaseBase ? releaseBase.replace(/["`$\\]/g, "") : ""}}"
 CODE="\${1:-}"
+PAIR="\${2:-}"  # optional: pairing token from the browser that created the command
 
 say() { printf '%s\\n' "$*"; }
 die() { printf 'remote-assistant install: %s\\n' "$*" >&2; exit 1; }
 # Problems with the prebuilt bundle: point at the build-from-source installer (same code works).
 die_bundle() {
   printf 'remote-assistant install: %s\\n' "$*" >&2
-  printf '\\nThe prebuilt bundle did not work here. Install from source instead (same code):\\n  curl -fsSL %s/install-source | sh -s -- %s\\n' "$RELAY" "$CODE" >&2
+  printf '\\nThe prebuilt bundle did not work here. Install from source instead (same code):\\n  curl -fsSL %s/install-source | sh -s -- %s %s\\n' "$RELAY" "$CODE" "$PAIR" >&2
   exit 1
 }
 
@@ -94,6 +95,7 @@ if [ -z "$CODE" ]; then
   exit 0
 fi
 set -- setup --relay "$RELAY" --link-code "$CODE"
+if [ -n "$PAIR" ]; then set -- "$@" --pair-token "$PAIR"; fi
 [ "\${RA_INSTALL_NO_SERVICE:-}" = 1 ] && set -- "$@" --no-service
 say ""
 # Run setup on the terminal (this script itself arrived on stdin via curl | sh).

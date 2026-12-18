@@ -100,6 +100,11 @@ export class Directory extends DurableObject {
     if (!cols.includes("email")) this.sql.exec("ALTER TABLE users ADD COLUMN email TEXT");
     if (!cols.includes("epoch")) this.sql.exec("ALTER TABLE users ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0");
     this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email)");
+    const icols = this.sql.exec<{ name: string }>("PRAGMA table_info(invites)").toArray().map((c) => c.name);
+    if (!icols.includes("name")) this.sql.exec("ALTER TABLE invites ADD COLUMN name TEXT");
+    if (!icols.includes("machine_id")) this.sql.exec("ALTER TABLE invites ADD COLUMN machine_id TEXT");
+    const lcols = this.sql.exec<{ name: string }>("PRAGMA table_info(links)").toArray().map((c) => c.name);
+    if (!lcols.includes("replace_id")) this.sql.exec("ALTER TABLE links ADD COLUMN replace_id TEXT");
   }
 
   private gc() {
@@ -354,7 +359,23 @@ export class Directory extends DurableObject {
   }
 
   // ---------------- linking a laptop (device-code flow) ----------------
-  async linkStart(name: string) {
+  /** The laptop proves it already is `machineId` (by its token): re-linking then updates that entry. */
+  private async provenMachine(prev: { machineId?: string; token?: string } | undefined): Promise<{ id: string; user_id: string } | null> {
+    if (!prev?.machineId || !prev?.token) return null;
+    const row = this.sql.exec<{ id: string; user_id: string; token_hash: string }>("SELECT id, user_id, token_hash FROM machines WHERE id = ?", String(prev.machineId)).toArray()[0];
+    return row && row.token_hash === (await sha256hex(String(prev.token))) ? { id: row.id, user_id: row.user_id } : null;
+  }
+
+  /** Re-link: same id, fresh token, maybe a new name. Only for the same account. */
+  private async relink(machineId: string, name: string | null) {
+    const token = rand(32);
+    if (name) this.sql.exec("UPDATE machines SET token_hash = ?, name = ? WHERE id = ?", await sha256hex(token), name, machineId);
+    else this.sql.exec("UPDATE machines SET token_hash = ? WHERE id = ?", await sha256hex(token), machineId);
+    const m = this.sql.exec<{ name: string }>("SELECT name FROM machines WHERE id = ?", machineId).one();
+    return { machineId, token, name: m.name };
+  }
+
+  async linkStart(name: string, prev?: { machineId?: string; token?: string }) {
     this.gc();
     if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM links").one().n > 500) throw new DirectoryError(429, "Too many pending links, try later");
     const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -362,23 +383,33 @@ export class Directory extends DurableObject {
     const raw = [...bytes].map((b) => alphabet[b % alphabet.length]).join("");
     const code = `${raw.slice(0, 4)}-${raw.slice(4)}`;
     const pollSecret = rand(32);
-    this.sql.exec("INSERT INTO links (code, poll_hash, name, expires) VALUES (?, ?, ?, ?)", code, await sha256hex(pollSecret), String(name || "laptop").slice(0, 60), now() + LINK_TTL);
+    const replace = await this.provenMachine(prev);
+    // Re-linking keeps the name it already has on the account (it may have been renamed there).
+    const current = replace ? this.sql.exec<{ name: string }>("SELECT name FROM machines WHERE id = ?", replace.id).one().name : null;
+    this.sql.exec("INSERT INTO links (code, poll_hash, name, expires, replace_id) VALUES (?, ?, ?, ?, ?)", code, await sha256hex(pollSecret), String(current || name || "laptop").slice(0, 60), now() + LINK_TTL, replace?.id ?? null);
     return { code, pollSecret, expiresInSeconds: LINK_TTL / 1000 };
   }
 
   async linkInfo(code: string) {
     this.gc();
-    const row = this.sql.exec<{ name: string; machine_id: string | null }>("SELECT name, machine_id FROM links WHERE code = ?", String(code).toUpperCase()).toArray()[0];
+    const row = this.sql.exec<{ name: string; machine_id: string | null; replace_id: string | null }>("SELECT name, machine_id, replace_id FROM links WHERE code = ?", String(code).toUpperCase()).toArray()[0];
     if (!row) throw new DirectoryError(404, "This link code is invalid or expired. Run `ra setup` (or `ra cloud login`) again.");
     if (row.machine_id) throw new DirectoryError(409, "This code was already used");
-    return { name: row.name };
+    return { name: row.name, relink: !!row.replace_id };
   }
 
   async linkApprove(code: string, userId: string, name: string) {
     await this.linkInfo(code);
-    const machineId = rand(12);
-    const token = rand(32);
-    this.sql.exec("INSERT INTO machines (id, user_id, name, token_hash, created) VALUES (?, ?, ?, ?, ?)", machineId, userId, String(name).slice(0, 60), await sha256hex(token), now());
+    const link = this.sql.exec<{ replace_id: string | null }>("SELECT replace_id FROM links WHERE code = ?", String(code).toUpperCase()).one();
+    const owner = link.replace_id ? await this.machineOwner(link.replace_id) : null;
+    let machineId: string, token: string;
+    if (link.replace_id && owner === userId) {
+      ({ machineId, token } = await this.relink(link.replace_id, String(name).slice(0, 60)));
+    } else {
+      machineId = rand(12);
+      token = rand(32);
+      this.sql.exec("INSERT INTO machines (id, user_id, name, token_hash, created) VALUES (?, ?, ?, ?, ?)", machineId, userId, String(name).slice(0, 60), await sha256hex(token), now());
+    }
     this.sql.exec("UPDATE links SET machine_id = ?, token = ? WHERE code = ?", machineId, token, String(code).toUpperCase());
     return { machineId };
   }
@@ -398,7 +429,7 @@ export class Directory extends DurableObject {
 
   // ---------------- pre-approved link codes ("Add a laptop" on the website) ----------------
   /** A single-use code a signed-in user hands to the installer; stored only as a hash. */
-  async inviteCreate(userId: string) {
+  async inviteCreate(userId: string, name?: string) {
     this.gc();
     if (!this.user("id", userId)) throw new DirectoryError(401, "Not signed in");
     // At most 5 pending codes per account: drop the oldest.
@@ -408,22 +439,44 @@ export class Directory extends DurableObject {
     const bytes = crypto.getRandomValues(new Uint8Array(10));
     const raw = [...bytes].map((b) => alphabet[b % alphabet.length]).join("");
     const code = `${raw.slice(0, 5)}-${raw.slice(5)}`;
-    this.sql.exec("INSERT INTO invites (code_hash, user_id, expires) VALUES (?, ?, ?)", await sha256hex(code), userId, now() + LINK_TTL);
+    const chosen = String(name ?? "").trim().slice(0, 60) || null; // null: the laptop's own name
+    this.sql.exec("INSERT INTO invites (code_hash, user_id, expires, name) VALUES (?, ?, ?, ?)", await sha256hex(code), userId, now() + LINK_TTL, chosen);
     return { code, expiresInSeconds: LINK_TTL / 1000 };
   }
 
+  /** For the "Add a laptop" page: which laptop (if any) used this code. Only for the code's owner. */
+  inviteStatus(userId: string, code: string) {
+    this.gc();
+    return sha256hex(String(code ?? "").trim().toUpperCase()).then((hash) => {
+      const row = this.sql.exec<{ machine_id: string | null }>("SELECT machine_id FROM invites WHERE code_hash = ? AND user_id = ?", hash, userId).toArray()[0];
+      return { machineId: row?.machine_id ?? null };
+    });
+  }
+
   /** The installer redeems a code: creates the laptop under that account and returns its token once. */
-  async inviteRedeem(code: string, name: string) {
+  async inviteRedeem(code: string, name: string, prev?: { machineId?: string; token?: string }) {
     this.gc();
     const hash = await sha256hex(String(code ?? "").trim().toUpperCase());
-    const row = this.sql.exec<{ user_id: string; expires: number }>("SELECT user_id, expires FROM invites WHERE code_hash = ?", hash).toArray()[0];
-    this.sql.exec("DELETE FROM invites WHERE code_hash = ?", hash); // single use
-    if (!row || row.expires < now() || !this.user("id", row.user_id)) throw new DirectoryError(401, "This install code is invalid, used or expired");
-    const machineId = rand(12);
-    const token = rand(32);
-    const machineName = String(name || "laptop").trim().slice(0, 60) || "laptop";
-    this.sql.exec("INSERT INTO machines (id, user_id, name, token_hash, created) VALUES (?, ?, ?, ?, ?)", machineId, row.user_id, machineName, await sha256hex(token), now());
-    return { machineId, token, name: machineName };
+    const row = this.sql
+      .exec<{ user_id: string; expires: number; name: string | null; machine_id: string | null }>("SELECT user_id, expires, name, machine_id FROM invites WHERE code_hash = ?", hash)
+      .toArray()[0];
+    if (!row || row.machine_id || row.expires < now() || !this.user("id", row.user_id)) {
+      if (row && !row.machine_id) this.sql.exec("DELETE FROM invites WHERE code_hash = ?", hash);
+      throw new DirectoryError(401, "This install code is invalid, used or expired");
+    }
+    // Same laptop linking again (proven by its token, same account): update that entry, don't add one.
+    const known = await this.provenMachine(prev);
+    let out: { machineId: string; token: string; name: string };
+    if (known && known.user_id === row.user_id) out = await this.relink(known.id, row.name);
+    else {
+      // The name chosen on the website wins; otherwise the laptop's own (hostname).
+      const machineName = (row.name || String(name || "laptop")).trim().slice(0, 60) || "laptop";
+      out = { machineId: rand(12), token: rand(32), name: machineName };
+      this.sql.exec("INSERT INTO machines (id, user_id, name, token_hash, created) VALUES (?, ?, ?, ?, ?)", out.machineId, row.user_id, machineName, await sha256hex(out.token), now());
+    }
+    // Single use: mark it used (kept briefly so the "Add a laptop" page can see which laptop it became).
+    this.sql.exec("UPDATE invites SET machine_id = ?, expires = ? WHERE code_hash = ?", out.machineId, now() + LINK_TTL, hash);
+    return out;
   }
 
   // ---------------- machines ----------------
@@ -440,6 +493,14 @@ export class Directory extends DurableObject {
     if (!row || row.token_hash !== (await sha256hex(String(token)))) return false;
     this.sql.exec("UPDATE machines SET last_seen = ? WHERE id = ?", now(), machineId);
     return true;
+  }
+
+  async renameMachine(userId: string, machineId: string, name: string) {
+    const clean = String(name ?? "").trim().slice(0, 60);
+    if (!clean) throw new DirectoryError(400, "Give the laptop a name");
+    const n = this.sql.exec("UPDATE machines SET name = ? WHERE id = ? AND user_id = ?", clean, machineId, userId).rowsWritten;
+    if (!n) throw new DirectoryError(404, "No such laptop");
+    return { ok: true, name: clean };
   }
 
   async deleteMachine(userId: string, machineId: string) {

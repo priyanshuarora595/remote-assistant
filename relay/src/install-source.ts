@@ -19,6 +19,7 @@ NODE_V=${SOURCE_NODE_VERSION}
 NODE_DIST="\${RA_NODE_DIST:-https://nodejs.org/dist}"
 SOURCE_URL="\${RA_SOURCE_URL:-}"
 CODE="\${1:-}"
+PAIR="\${2:-}"  # optional: pairing token from the browser that created the command
 RAH="$HOME/.remote-assistant"
 
 say() { printf '%s\\n' "$*"; }
@@ -145,6 +146,7 @@ if [ -z "$CODE" ]; then
   exit 0
 fi
 set -- setup --relay "$RELAY" --link-code "$CODE"
+if [ -n "$PAIR" ]; then set -- "$@" --pair-token "$PAIR"; fi
 [ "\${RA_INSTALL_NO_SERVICE:-}" = 1 ] && set -- "$@" --no-service
 say ""
 if (exec </dev/tty) 2>/dev/null; then exec "$RA" "$@" </dev/tty; else exec "$RA" "$@"; fi

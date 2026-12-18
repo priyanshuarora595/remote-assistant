@@ -25,6 +25,8 @@ interface Env extends EmailEnv {
   /** Optional overrides: emails per address per 15 min (default 3), emails per IP per hour (default 10). */
   RATE_EMAIL_PER_ADDRESS?: string;
   RATE_EMAIL_PER_IP?: string;
+  /** "off" disables the relay's rate limits (testing only; deploy without it to turn them back on). */
+  RATE_LIMITS?: string;
   /** GitHub "owner/repo" whose releases the installer downloads (set in wrangler.jsonc vars). */
   RA_RELEASE_REPO?: string;
   /** Optional: an explicit release download base URL (overrides RA_RELEASE_REPO). */
@@ -125,6 +127,7 @@ async function route(req: Request, env: Env, url: URL, rp: Rp): Promise<Response
   // ---- rate limiting (per client IP; IPs are stored only as keyed hashes) ----
   const ipKey = (await keyed(env.SESSION_SECRET, "ip", req.headers.get("cf-connecting-ip") ?? "local")).slice(0, 32);
   const limit = async (bucket: string, max: number, windowSeconds: number, key = ipKey) => {
+    if (env.RATE_LIMITS === "off") return;
     if (!(await dir.rateHit(`${bucket}:${key}`, max, windowSeconds))) throw new DirectoryError(429, "Too many attempts. Please wait a few minutes and try again.");
   };
 
@@ -132,13 +135,13 @@ async function route(req: Request, env: Env, url: URL, rp: Rp): Promise<Response
   if (path === "/api/link/start" && req.method === "POST") {
     await limit("link-start", 10, 600);
     const b = await body();
-    const r = await dir.linkStart(String(b.name ?? "laptop"));
+    const r = await dir.linkStart(String(b.name ?? "laptop"), b.replace);
     return json({ ...r, url: `${rp.origin}/#/link?code=${r.code}` });
   }
   if (path === "/api/link/redeem" && req.method === "POST") {
     await limit("link-redeem", 20, 600);
     const b = await body();
-    return json(await dir.inviteRedeem(String(b.code ?? ""), String(b.name ?? "laptop")));
+    return json(await dir.inviteRedeem(String(b.code ?? ""), String(b.name ?? "laptop"), b.replace));
   }
   if (path === "/api/link/poll" && req.method === "POST") {
     await limit("link-poll", 120, 60);
@@ -254,14 +257,19 @@ async function route(req: Request, env: Env, url: URL, rp: Rp): Promise<Response
 
   if (path === "/api/link/invite" && req.method === "POST") {
     await limit("link-invite", 20, 600);
-    const r = await dir.inviteCreate(userId);
+    const r = await dir.inviteCreate(userId, String((await body()).name ?? ""));
     return json({ ...r, command: `curl -fsSL ${rp.origin}/install | sh -s -- ${r.code}`, sourceCommand: `curl -fsSL ${rp.origin}/install-source | sh -s -- ${r.code}` });
   }
+  if (path === "/api/link/invite-status") return json(await dir.inviteStatus(userId, url.searchParams.get("code") ?? ""));
   if (path === "/api/link/info") return json(await dir.linkInfo(url.searchParams.get("code") ?? ""));
   if (path === "/api/link/approve" && req.method === "POST") {
     await limit("link-approve", 20, 600);
     const b = await body();
     return json(await dir.linkApprove(String(b.code ?? ""), userId, String(b.name ?? "laptop")));
+  }
+  if (path === "/api/machines/rename" && req.method === "POST") {
+    const b = await body();
+    return json(await dir.renameMachine(userId, String(b.id ?? ""), String(b.name ?? "")));
   }
   if (path === "/api/machines/delete" && req.method === "POST") {
     const id = String((await body()).id ?? "");

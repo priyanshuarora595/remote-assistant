@@ -3,7 +3,7 @@ import qrcode from "qrcode-terminal";
 import { loadConfig, saveConfig, paths } from "./config.js";
 import { attachInteractive, createSession, killSession, listSessions, sessionExists } from "./tmux.js";
 import { loadCloud, removeCloud } from "./cloud/store.js";
-import { checkRelay, defaultMachineName, linkLaptop } from "./cloud/link.js";
+import { checkRelay, defaultMachineName, lastBackup, linkLaptop } from "./cloud/link.js";
 import { admin, installService, restartService, uninstallService } from "./system.js";
 
 const HELP = `ra — remote-assistant: run terminal programs in sessions you can control from your phone
@@ -24,6 +24,7 @@ Run programs
 
 Phones & security
   ra pair [device-name]        Show a QR to pair a phone with this laptop (10 min, single use)
+  ra approve / ra deny         Answer a pairing request made from the website (if no window popped up)
   ra devices                   Phones paired with this laptop
   ra revoke <id>               Unpair a phone and disconnect it now
   ra lock / ra unlock          Kill switch: disconnect all phones and refuse them until unlocked
@@ -125,6 +126,14 @@ async function cloud(sub: string | undefined, rest: string[]) {
       const relayArg = rest.find((a) => /^https?:\/\//.test(a)) ?? existing?.relay;
       if (!relayArg) die("usage: ra cloud login <relay-url>   e.g. https://ra-relay.you.workers.dev");
       const relay = await checkRelay(relayArg);
+      if (existing && existing.relay !== relay) {
+        console.log(`This laptop is linked to ${existing.relay} as "${existing.machineName}". Linking it to ${relay} disconnects it from there,\nand phones paired with it will need to pair again (the old link is backed up first).`);
+        if (!process.stdin.isTTY) die("not a terminal: run ra cloud logout first if you really want to switch relays");
+        const rl = (await import("node:readline/promises")).createInterface({ input: process.stdin, output: process.stdout });
+        const a = (await rl.question(`Move this laptop to ${relay}? [y/N] `)).trim().toLowerCase();
+        rl.close();
+        if (!a.startsWith("y")) return console.log("kept the existing link; nothing changed");
+      }
       const nameIdx = rest.indexOf("--name");
       const name = nameIdx >= 0 ? rest[nameIdx + 1] : defaultMachineName();
       const linked = await linkLaptop(relay, name, (url, code, mins) => {
@@ -134,9 +143,10 @@ async function cloud(sub: string | undefined, rest: string[]) {
       });
       if (!linked) die("the link code expired — run ra cloud login again");
       console.log(`✓ linked as "${linked.machineName}"`);
+      if (lastBackup) console.log(`  previous link and paired phones backed up to ${lastBackup}`);
       try {
         await admin("POST", "/cloud/reload");
-        console.log("✓ daemon connected to the relay\n\nNext: pair your phone with  ra pair");
+        console.log("✓ daemon connected to the relay\n\nNext: on your phone, open the website, tap this laptop → Pair this device\n(or run  ra pair  here and scan the QR code). Phones already paired with this laptop keep working.");
       } catch {
         console.log("Start the daemon to connect: ra service install   (or: ra serve)\nThen pair your phone: ra pair");
       }
@@ -150,7 +160,7 @@ async function cloud(sub: string | undefined, rest: string[]) {
     }
     case "devices": {
       const ds = await admin<any[]>("GET", "/cloud/devices");
-      if (!ds.length) return console.log("no phones paired (ra pair)");
+      if (!ds.length) return console.log("no phones paired (pair one from the website: open this laptop → Pair this device, or run ra pair)");
       for (const d of ds) console.log(`${d.id.slice(0, 10)}  ${d.name.padEnd(20)} paired ${ago(d.createdAt)}, last used ${ago(d.lastUsedAt)}`);
       return;
     }
@@ -273,6 +283,30 @@ async function main() {
       if (!rest[0]) die("usage: ra kill <name>");
       killSession(rest[0]);
       return console.log(`killed ${rest[0]}`);
+
+    case "approve":
+    case "deny": {
+      const pending = await admin<{ id: string; name: string; code: string; ageSeconds: number }[]>("GET", "/cloud/requests");
+      if (!pending.length) return console.log("no pairing requests waiting (start one on the website: open the laptop → Pair this device)");
+      const r = pending[0];
+      const code = `${r.code.slice(0, 3)} ${r.code.slice(3)}`;
+      if (cmd === "approve") {
+        console.log(`"${r.name}" wants to pair with this laptop. Code on that device: ${code}`);
+        if (process.stdin.isTTY) {
+          const rl = (await import("node:readline/promises")).createInterface({ input: process.stdin, output: process.stdout });
+          const a = (await rl.question("Does the code match, and is it your device? [y/N] ")).trim().toLowerCase();
+          rl.close();
+          if (!a.startsWith("y")) {
+            await admin("POST", `/cloud/requests/${r.id}/deny`);
+            return console.log("denied");
+          }
+        } else if (rest[0]?.replace(/\s/g, "") !== r.code) die("not a terminal: confirm by typing the 6-digit code the device shows: ra approve <code>");
+        await admin("POST", `/cloud/requests/${r.id}/approve`);
+        return console.log(`approved: finish on "${r.name}" (it asks for your fingerprint)`);
+      }
+      await admin("POST", `/cloud/requests/${r.id}/deny`);
+      return console.log(`denied "${r.name}"`);
+    }
 
     case "devices":
       return cloud("devices", rest);

@@ -93,7 +93,14 @@ export async function startChrome(cdpPort) {
     fill: (sel, value) =>
       js(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return false; el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event("input")); return true; })()`),
     cookies: async (url) => (await cdp("Network.getCookies", { urls: [url] })).result.cookies.map((c) => `${c.name}=${c.value}`).join("; "),
-    close: () => (ws.close(), proc.kill()),
+    /** Stops Chrome and deletes its throwaway profile (once Chrome has exited). */
+    close: async () => {
+      ws.close();
+      const exited = new Promise((r) => (proc.exitCode !== null ? r() : (proc.once("exit", r), setTimeout(r, 3000))));
+      proc.kill();
+      await exited;
+      fs.rmSync(prof, { recursive: true, force: true });
+    },
   };
   return browser;
 }

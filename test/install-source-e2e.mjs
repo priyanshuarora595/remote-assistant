@@ -75,19 +75,21 @@ try {
   await b.click("button.primary", "Verify code");
   await waitFor(async () => (await b.text()).includes("Laptops"), 20000);
   await b.click("a[href='#/add'] button");
+  await waitFor(async () => (await b.text()).includes("Create install commands"));
+  await b.click("button.primary", "Create install commands");
   await waitFor(async () => (await b.js("document.querySelector('pre.cmd')?.textContent ?? ''")).startsWith("curl"));
   const page = await b.text();
   check(page.includes("Quick install") && page.includes("Recommended") && page.includes("Install from source") && page.includes("If quick install doesn't work"), "the page shows two clearly labelled options");
   check(page.includes("Copy quick install command") && page.includes("Copy source install command"), "…each with its own copy button");
   const cmds = await b.js("[...document.querySelectorAll('pre.cmd')].map(p => p.textContent)");
-  const linkCode = cmds[0].split(" ").pop();
-  check(cmds.length === 2 && cmds[1] === `curl -fsSL ${R}/install-source | sh -s -- ${linkCode}`, "website offers the source install as a fallback, same code");
+  const [linkCode, pairToken] = cmds[0].split(" ").slice(-2);
+  check(cmds.length === 2 && cmds[1] === `curl -fsSL ${R}/install-source | sh -s -- ${linkCode} ${pairToken}`, "website offers the source install as a fallback, same code and pairing token");
 
   // ---------- a failing bundle install suggests the fallback ----------
   const homeB = path.join(TMP, "bundle-fail"); fs.mkdirSync(homeB); homes.push(homeB);
   const bf = run(cmds[0], { HOME: homeB, PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" });
   await bf.done;
-  check(bf.out().includes("Install from source instead") && bf.out().includes(`/install-source | sh -s -- ${linkCode}`), "when the bundle can't be downloaded, the installer prints the source command with the code");
+  check(bf.out().includes("Install from source instead") && bf.out().includes(`/install-source | sh -s -- ${linkCode} ${pairToken}`), "when the bundle can't be downloaded, the installer prints the source command with the code and token");
 
   // ---------- macOS: Node + tmux already installed (a developer's laptop) ----------
   const home1 = path.join(TMP, "mac-home"); fs.mkdirSync(home1); homes.push(home1);
@@ -97,11 +99,9 @@ try {
   check(!!(await waitFor(() => inst.out().includes("Linked to your account"), 300000)), "macOS: builds from source and links with the same code");
   check(!!(await waitFor(() => inst.out().includes("Connected to the relay"), 60000)), "macOS: daemon connected");
   check(!/bundled/.test(inst.out()) && /tmux 3\./.test(inst.out()), "macOS: uses the laptop's own tmux");
-  const pairUrl = await waitFor(() => inst.out().match(/(http\S+#\/pair\?\S+)/)?.[1], 60000);
-  await b.go(pairUrl);
-  await waitFor(async () => (await b.text()).includes("Pair with"));
-  await b.click("button", "Pair with");
-  check(!!(await waitFor(() => inst.out().includes("You're set up"), 30000)), "macOS: QR pairing completes");
+  check(await waitFor(async () => (await b.text()).includes("Finish with fingerprint"), 60000), "macOS: the website pairs itself automatically (one tap)");
+  await b.click("button", "Finish with fingerprint");
+  check(!!(await waitFor(() => inst.out().includes("You're set up"), 30000)), "macOS: automatic pairing completes, setup finishes");
   await inst.done;
   const ra1 = path.join(home1, ".local/bin/ra");
   check(execFileSync(ra1, ["version"], { env: env1, encoding: "utf8" }).includes("(from source)"), "`ra version` reports a source install");
@@ -136,7 +136,7 @@ try {
   for (const h of homes) killDaemon(h);
   for (const p of procs) try { p.kill(); } catch {}
   try { execFileSync("tmux", ["-L", SOCK, "kill-server"], { stdio: "ignore", env: { ...process.env, PATH: `/opt/homebrew/bin:${process.env.PATH}` } }); } catch {}
-  b?.close();
+  await b?.close();
   relay?.proc.kill();
   server?.close();
   await sleep(300);

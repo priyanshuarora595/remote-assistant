@@ -141,3 +141,7 @@ button.danger { color: var(--danger); border-color: color-mix(in srgb, var(--dan
 .install-options { display: grid; grid-template-columns: 1fr; gap: 12px; margin-top: 12px; }
 @media (min-width: 760px) { .install-options { grid-template-columns: 1fr 1fr; } }
 .install-quick { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+.pair-code { font: 600 44px ui-monospace, monospace; letter-spacing: 4px; color: var(--accent); margin: 4px 0 8px; }
+.laptop-settings { margin-top: 26px; }
+.laptop-settings .chips { margin-top: 8px; }
+button.small.danger { color: var(--danger); }

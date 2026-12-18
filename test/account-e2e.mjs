@@ -128,7 +128,7 @@ try {
   console.error(e);
   fail();
 } finally {
-  b?.close();
+  await b?.close();
   relay?.proc.kill();
   fs.rmSync(STATE, { recursive: true, force: true });
 }

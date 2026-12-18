@@ -97,6 +97,16 @@ ra projects remove ~/code
 The laptop re-checks the real path on every start: no `../` or symlink escapes, never your home
 folder itself.
 
+## Managing laptops and phones
+
+- **Pair another phone** (or re-pair after deleting its passkey): open the website on it, tap the
+  laptop → **Pair this device**. The laptop shows a window (or run `ra approve` in its terminal);
+  check that it shows the same 6-digit code as the phone, then approve.
+- **Rename, unpair or remove a laptop:** open it on the website → *Laptop settings*. *Remove from
+  account* also works for laptops that are off or gone; clean up the laptop itself with `ra teardown`.
+- **Reinstalling or re-linking** the same laptop (`ra setup`, `ra cloud login`, or the install command
+  again) updates its existing entry instead of adding a duplicate, and paired phones keep working.
+
 ## Security
 
 | | |
@@ -104,7 +114,7 @@ folder itself.
 | **Accounts** | No passwords: passkeys only, plus a verified email for **recovery** (emailed code → new passkey; old ones revoked, everyone signed out) and **deletion** (code + typing your username removes everything from the relay). Rate-limited, and nobody can probe which emails have accounts. See [docs/CLOUD.md](docs/CLOUD.md#accounts). |
 | **No open ports** | The daemon listens on nothing. It makes one outbound connection to the relay; the CLI talks to it over a Unix socket (`0600`). |
 | **End-to-end encryption** | Phone and laptop agree on AES-256-GCM keys (ECDH P-256 + HKDF) that the relay never has. Replayed, reordered or tampered messages are rejected. |
-| **Pairing by QR** | A phone is paired only by scanning a QR shown in *this laptop's terminal*. It carries the laptop's key and a one-time secret in the URL `#fragment`, which browsers never send to servers. An account login alone gets nothing. |
+| **Pairing** | An account login alone gets nothing: each phone or browser is paired with each laptop. Three ways, none of which the relay can fake: **(1)** the browser where you created the install command pairs automatically, with a secret it generated itself and put in the command (never sent to the relay); **(2)** *Pair this device* on the website, which the laptop must **approve** after you check that both screens show the same 6-digit code; **(3)** scanning the QR from `ra pair` (secret in the URL `#fragment`, which browsers never send to servers). |
 | **The laptop decides** | View-only by default. Typing, starting and ending sessions, and resuming conversations need a fresh passkey check that **the laptop verifies**. That grant lasts 10 minutes. |
 | **Starting sessions** | Only Claude Code, Codex and Gemini CLI; no plain shell. Only allowed folders. Claude modes limited to Default, Plan and Accept edits (never skip-permissions). The first message is passed as data, never as shell code. |
 | **Kill switch** | `ra lock` disconnects every phone immediately and refuses them until `ra unlock`. `ra revoke <id>` unpairs a phone. |
@@ -120,7 +130,8 @@ Details are in [docs/CLOUD.md](docs/CLOUD.md#security-model).
 ```
 ra setup | doctor | teardown          set up, check, undo
 ra <cmd> | run | ls | attach | kill   sessions
-ra pair | devices | revoke <id>       phones
+ra pair | devices | revoke <id>       phones (or "Pair this device" on the website)
+ra approve | deny                     answer a "Pair this device" request from the website
 ra lock | unlock | status             kill switch and status
 ra projects [add|remove <folder>]     folders the phone may start sessions in
 ra cloud login <url> | status | logout   relay link (ra setup does this)

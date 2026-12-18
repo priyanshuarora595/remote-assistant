@@ -33,7 +33,8 @@ const RELAY_PORT = 18700 + Math.floor(Math.random() * 200);
 const CDP_PORT = RELAY_PORT + 600;
 const RELAY = `http://localhost:${RELAY_PORT}`;
 const SOCK = `ra-cloud-${process.pid}`;
-const env = { ...process.env, RA_HOME: HOME, RA_TMUX_SOCKET: SOCK, WRANGLER_SEND_METRICS: "false" };
+// RA_APPROVE_UI=none: pairing requests are approved with `ra approve` (no real dialog pops up during tests).
+const env = { ...process.env, RA_HOME: HOME, RA_TMUX_SOCKET: SOCK, WRANGLER_SEND_METRICS: "false", RA_APPROVE_UI: "none" };
 const ra = (...a) => execFileSync("node", [path.join(ROOT, "dist/cli.js"), ...a], { env, encoding: "utf8", cwd: HOME });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failures = 0;
@@ -68,7 +69,7 @@ try {
   await waitFor(() => fs.existsSync(path.join(HOME, "admin.sock")));
 
   // ---------- browser ----------
-  const prof = fs.mkdtempSync(path.join(os.tmpdir(), "ra-cloud-chrome-"));
+  const prof = fs.mkdtempSync(path.join(HOME, "chrome-")); // inside HOME: removed with it
   startProc(CHROME, ["--headless=new", `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${prof}`, "--no-first-run", "about:blank"], {});
   const tabs = await waitFor(() => fetch(`http://127.0.0.1:${CDP_PORT}/json`).then((r) => r.json()), 20000);
   const cdpWs = new WebSocket(tabs.find((t) => t.type === "page").webSocketDebuggerUrl);
@@ -173,12 +174,12 @@ try {
   const pairUrl2 = ra("pair", "Test Phone").match(/(http\S+#\/pair\?\S+)/)[1];
   await go(pairUrl2);
   await waitFor(async () => (await text()).includes("Pair with"));
+  await js(`(() => { const i = document.querySelector("main input"); i.value = "My Test Phone"; return true; })()`);
   await click("button", "Pair with");
   check(await waitFor(async () => (await js("location.hash")).startsWith(`#/m/${cloudCfg.machineId}`) && (await text()).includes("demo"), 20000), "QR pairing works and the session list arrives over the encrypted channel");
   check(!(await js("location.href")).includes("s="), "pairing secret removed from the URL afterwards");
   check(await waitFor(() => loginOut.includes("You're set up"), 15000), "setup notices the phone paired and finishes");
-  const devices = JSON.parse(ra("cloud", "devices").includes("Test Phone") ? "true" : "false");
-  check(devices, "laptop lists the paired phone");
+  check(ra("cloud", "devices").includes("My Test Phone"), "laptop lists the paired phone under the name chosen on the phone");
   check((await rawClient().then(async (c) => { await waitFor(() => c.msgs.includes("~online")); c.ws.send(`P${JSON.stringify({ t: "pair", pid: new URL(pairUrl2.replace("#/pair", "")).searchParams.get("p"), dpub: "x", name: "x", n: "x", mac: "x" })}`); return c.closed; })) === 4403, "a used pairing QR can't be reused");
 
   // ---------- 4b. agent hook -> "needs you" on the phone ----------
@@ -268,7 +269,58 @@ try {
   const devId = ra("cloud", "devices").trim().split(/\s+/)[0];
   ra("cloud", "revoke", devId);
   await go(`${RELAY}/#/m/${cloudCfg.machineId}`);
-  check(await waitFor(async () => (await text()).includes("doesn't recognise this phone")), "after ra cloud revoke the phone is refused");
+  check(await waitFor(async () => (await text()).includes("doesn't recognise this device")), "after ra cloud revoke the phone is refused");
+
+  // ---------- 7. pair again from the website: the laptop approves, codes must match ----------
+  const raFails = (...a) => { try { ra(...a); return false; } catch { return true; } };
+  check(await click("button", "Pair this device again"), "a removed pairing offers 'Pair this device again' (no ra pair needed)");
+  check(await waitFor(async () => (await text()).includes("This device's name")), "…which opens the website pairing page");
+  const askPair = async (name) => {
+    await waitFor(async () => !(await js(`document.querySelector(".pair-code")`)) || null, 5000);
+    await js(`(() => { const i = document.querySelector("main input"); i.value = ${JSON.stringify(name)}; return true; })()`);
+    await click("button.primary", "Pair this device");
+    return waitFor(async () => (await js(`document.querySelector(".pair-code")?.textContent ?? ""`)).replace(/\s/g, "") || null, 20000);
+  };
+  const code1 = await askPair("Denied Phone");
+  check(/^\d{6}$/.test(code1 ?? ""), "the website shows a 6-digit code to compare");
+  check((await text()).includes("ra approve"), "with no desktop window available it says to run ra approve on the laptop");
+  check(raFails("approve", "000000") && !ra("cloud", "devices").includes("Denied Phone"), "approving with a code that doesn't match is refused");
+  ra("deny");
+  check(await waitFor(async () => (await text()).includes("denied on the laptop")), "ra deny refuses the request and the website says so");
+  const code2 = await askPair("Website Phone");
+  check(!!code2 && code2 !== code1, "a new request gets a new code");
+  const shown = (() => { try { return ra("approve"); } catch (e) { return String(e.stdout ?? "") + String(e.stderr ?? ""); } })();
+  check(shown.includes(`${code2.slice(0, 3)} ${code2.slice(3)}`) && shown.includes("Website Phone"), "ra approve shows the requesting device's name and the same code");
+  ra("approve", code2);
+  check(await waitFor(async () => (await text()).includes("Finish with fingerprint")), "after approval the website asks for one tap to create the passkey");
+  await click("button", "Finish with fingerprint");
+  check(await waitFor(async () => (await js("location.hash")) === `#/m/${cloudCfg.machineId}` && (await text()).includes("claude-alpha"), 25000), "after approval (and the fingerprint) the device is paired and sees the sessions");
+  check(ra("cloud", "devices").includes("Website Phone"), "the laptop lists it under the name chosen on the website");
+  check(fs.readFileSync(path.join(HOME, "audit.log"), "utf8").includes('"event":"pair-request-denied"'), "denied requests are audited");
+
+  // ---------- 8. rename, re-link without duplicates, remove ----------
+  const me = () => fetch(`${RELAY}/api/me`, { headers: { cookie } }).then((r) => r.json());
+  await js(`window.prompt = () => "Work Laptop"`);
+  await click("button", "Rename");
+  check(await waitFor(async () => (await me()).machines?.[0]?.name === "Work Laptop"), "Rename on the website renames the laptop");
+  const relogin = startProc("node", [path.join(ROOT, "dist/cli.js"), "cloud", "login", RELAY], { env, cwd: HOME });
+  let reloginOut = "";
+  relogin.stdout.on("data", (d) => (reloginOut += d));
+  relogin.stderr.on("data", (d) => (reloginOut += d));
+  const relinkUrl = await waitFor(() => reloginOut.match(/(http\S+#\/link\?code=\S+)/)?.[1]);
+  await go(relinkUrl);
+  check(await waitFor(async () => (await text()).includes("already on your account")), "linking the same laptop again says it reconnects the existing entry");
+  check((await js(`document.querySelector("main input").value`)) === "Work Laptop", "…and keeps the name it was renamed to");
+  await click("button", "Link this laptop");
+  check(await waitFor(() => reloginOut.includes("daemon connected"), 30000), "re-link finishes and the daemon reconnects");
+  const after = await me();
+  check(after.machines?.length === 1 && after.machines[0].id === cloudCfg.machineId && after.machines[0].name === "Work Laptop", "re-linking doesn't add a second laptop with the same name");
+  await go(`${RELAY}/#/m/${cloudCfg.machineId}`);
+  check(await waitFor(async () => (await text()).includes("claude-alpha"), 25000), "the device paired before still works after the re-link (same laptop key)");
+  await js("window.confirm = () => true");
+  await click("button", "Remove from account");
+  check(await waitFor(async () => (await me()).machines?.length === 0), "Remove from account removes a laptop from the list");
+  check(await waitFor(async () => (await js("location.hash")) === "#/" && !(await text()).includes("Work Laptop")), "…and the website goes back to the (now empty) list");
 
   await sleep(2100);
   const audit2 = fs.readFileSync(path.join(HOME, "audit.log"), "utf8");

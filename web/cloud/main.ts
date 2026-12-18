@@ -4,10 +4,11 @@ import { startAuthentication, startRegistration } from "@simplewebauthn/browser"
 import { api, NotLoggedIn, type Session } from "../src/api";
 import { ago, h } from "../src/dom";
 import { openTerminal } from "../src/terminal";
-import { cloudTransport, conversationBackend, endSession, launchOptions, openChannel, pair, releaseControl, startRemoteSession, takeControl } from "./channel";
+import { cloudTransport, conversationBackend, endSession, launchOptions, openChannel, pair, releaseControl, requestPairing, startRemoteSession, takeControl } from "./channel";
 import { openLaunchForm } from "../src/launch";
 import { conversationSection, openConversation, type ConvSummary } from "../src/conversations";
 import { deletePairing, getPairing } from "./keystore";
+import { randomB64u } from "../../src/shared/e2e";
 
 interface Machine {
   id: string;
@@ -267,7 +268,7 @@ async function machinesView(me: Me) {
           h("span", { class: "spacer" }),
           h("span", { class: "muted small" }, m.online ? "online" : `offline${m.last_seen ? ` · seen ${ago(m.last_seen)} ago` : ""}`)
         ),
-        h("div", { class: "muted small cwd" }, paired ? "paired with this phone" : "not paired with this phone yet — tap for how")
+        h("div", { class: "muted small cwd" }, paired ? "paired with this device" : "not paired with this device — tap to pair")
       );
     })
   );
@@ -290,19 +291,121 @@ async function machinesView(me: Me) {
   );
 }
 
+/** Shows a "Finish" button in `box` and resolves when it's tapped (the passkey prompt needs a fresh tap). */
+const tapToFinish = (box: HTMLElement, lead: string) =>
+  new Promise<void>((resolve) => {
+    const b = h("button", { class: "primary wide" }, "Finish with fingerprint / face");
+    b.onclick = () => {
+      b.disabled = true;
+      resolve();
+    };
+    box.replaceChildren(h("p", {}, h("strong", {}, lead)), b);
+  });
+
+const defaultDeviceName = () => (/iPhone/i.test(navigator.userAgent) ? "iPhone" : /iPad/i.test(navigator.userAgent) ? "iPad" : /Android/i.test(navigator.userAgent) ? "Android phone" : /Mac/i.test(navigator.userAgent) ? "Mac browser" : "Browser");
+
+/** Pair this browser with a laptop from the website: the laptop shows an approval window. */
 function howToPair(machineId: string, me: Me) {
   const m = me.machines?.find((x) => x.id === machineId);
+  const name = m?.name ?? "this laptop";
+  const device = h("input", { value: defaultDeviceName(), maxLength: 40, "aria-label": "This device's name" });
+  const status = h("div");
+  const codeBox = h("div", { class: "card hidden pair-code-card" });
+  const btn = h("button", { class: "primary wide" }, "Pair this device");
+  btn.onclick = async () => {
+    btn.disabled = true;
+    device.disabled = true;
+    status.replaceChildren(h("p", { class: "muted" }, `Asking ${name}…`));
+    try {
+      await requestPairing(machineId, name, device.value.trim() || defaultDeviceName(), {
+        code: (code, ui) => {
+          codeBox.classList.remove("hidden");
+          codeBox.replaceChildren(
+            h("p", { class: "muted small" }, "Code"),
+            h("p", { class: "pair-code" }, `${code.slice(0, 3)} ${code.slice(3)}`),
+            ui === "dialog"
+              ? h("p", {}, `On ${name}, a window asks you to approve this device. Check it shows the same code, then click `, h("strong", {}, "Pair"), ".")
+              : h("p", {}, `On ${name}, open Terminal and run `, h("code", {}, "ra approve"), " — check it shows the same code."),
+            h("p", { class: "muted small" }, ui === "dialog" ? "No window on the laptop? Run ra approve in its Terminal instead." : "Waiting up to 2 minutes.")
+          );
+          status.replaceChildren();
+        },
+        status: (t) => status.replaceChildren(h("p", { class: "muted" }, t)),
+        confirm: () => {
+          codeBox.classList.add("hidden");
+          return tapToFinish(status, `✓ Approved on ${name}.`);
+        },
+      });
+      // This page may already be at #/m/<id> (shown there while unpaired): re-render in that case.
+      if (location.hash === `#/m/${machineId}`) route();
+      else location.hash = `#/m/${machineId}`;
+    } catch (e) {
+      codeBox.classList.add("hidden");
+      codeBox.replaceChildren();
+      status.replaceChildren(errorBox(e));
+      btn.disabled = false;
+      device.disabled = false;
+    }
+  };
   mount(
     h(
       "main",
       { class: "center" },
       h("a", { href: "#/", class: "muted" }, "‹ Laptops"),
-      h("h1", {}, `Pair with ${m?.name ?? "this laptop"}`),
-      h("p", { class: "muted" }, "Pairing gives this phone its own key for that laptop. The laptop shows the QR code, so this website never sees the secret."),
-      h("p", {}, "On the laptop run:"),
-      h("pre", { class: "preview" }, "ra pair"),
-      h("p", {}, "and scan the QR code with this phone's camera.")
+      h("h1", {}, `Pair with ${name}`),
+      h("p", { class: "muted" }, "This browser isn't paired with that laptop yet (or its pairing was removed). Pairing gives this browser its own key, and someone at the laptop has to approve it."),
+      h("label", { class: "field" }, "This device's name", device),
+      btn,
+      codeBox,
+      status,
+      h(
+        "details",
+        { class: "muted small", style: "margin-top:12px" },
+        h("summary", {}, "Other ways to pair"),
+        h("p", {}, "On the laptop run ", h("code", {}, "ra pair"), " and scan the QR code it shows with this device's camera.")
+      ),
+      laptopSettings(machineId, name, false)
     )
+  );
+}
+
+/** Rename / unpair / remove — shown on a laptop's page. */
+function laptopSettings(machineId: string, name: string, paired: boolean): HTMLElement {
+  const status = h("div");
+  const rename = h("button", { class: "small" }, "Rename");
+  rename.onclick = async () => {
+    const next = prompt("New name for this laptop:", name)?.trim();
+    if (!next || next === name) return;
+    try {
+      await api("/api/machines/rename", { id: machineId, name: next });
+      route();
+    } catch (e) {
+      status.replaceChildren(errorBox(e));
+    }
+  };
+  const unpair = h("button", { class: "small" }, "Unpair this device");
+  unpair.onclick = async () => {
+    if (!confirm(`Forget the pairing with ${name} in this browser? You can pair again from this page.`)) return;
+    await deletePairing(machineId);
+    route();
+  };
+  const remove = h("button", { class: "small danger" }, "Remove from account");
+  remove.onclick = async () => {
+    if (!confirm(`Remove “${name}” from your account?\n\nIt disconnects right away and disappears from this list. To use it again, add it again with “+ Add a laptop”. On the laptop itself you can clean up with: ra teardown`)) return;
+    try {
+      await api("/api/machines/delete", { id: machineId });
+      await deletePairing(machineId).catch(() => {});
+      location.hash = "#/";
+    } catch (e) {
+      status.replaceChildren(errorBox(e));
+    }
+  };
+  return h(
+    "section",
+    { class: "laptop-settings" },
+    h("h2", { class: "section-title" }, "Laptop settings"),
+    h("div", { class: "chips" }, rename, paired ? unpair : null, remove),
+    status
   );
 }
 
@@ -310,9 +413,9 @@ function howToPair(machineId: string, me: Me) {
 // Approve linking a laptop (ra cloud login)
 // ---------------------------------------------------------------------------
 async function linkView(code: string) {
-  let info: { name: string };
+  let info: { name: string; relink?: boolean };
   try {
-    info = await api<{ name: string }>(`/api/link/info?code=${encodeURIComponent(code)}`);
+    info = await api<{ name: string; relink?: boolean }>(`/api/link/info?code=${encodeURIComponent(code)}`);
   } catch (e) {
     if (e instanceof NotLoggedIn) return needAuth("Sign in (or create an account) to link your laptop.");
     return mount(h("main", { class: "center" }, h("h1", {}, "Link a laptop"), errorBox(e), h("a", { href: "#/" }, "‹ Home")));
@@ -326,16 +429,16 @@ async function linkView(code: string) {
       onclick: async () => {
         btn.disabled = true;
         try {
-          await api("/api/link/approve", { code, name: name.value.trim() || info.name });
+          const r = await api<{ machineId: string }>("/api/link/approve", { code, name: name.value.trim() || info.name });
           mount(
             h(
               "main",
               { class: "center" },
               logo(),
               h("h1", {}, "Laptop linked"),
-              h("p", {}, "Now pair this phone with it. On the laptop run:"),
-              h("pre", { class: "preview" }, "ra pair"),
-              h("p", { class: "muted" }, "and scan the QR code with this phone."),
+              h("p", {}, "Last step: pair this device with it, so it can open sessions."),
+              h("a", { href: `#/m/${r.machineId}` }, h("button", { class: "primary wide" }, "Pair this device")),
+              h("p", { class: "muted small" }, "Or scan the QR code the laptop's terminal shows."),
               h("a", { href: "#/" }, "Go to my laptops ›")
             )
           );
@@ -354,6 +457,7 @@ async function linkView(code: string) {
       logo(),
       h("h1", {}, "Link a laptop"),
       h("p", { class: "muted" }, `Code ${code}. Only approve this if you just ran "ra cloud login" on your own laptop.`),
+      info.relink ? h("p", { class: "muted" }, `This laptop is already on your account: approving reconnects that entry (no duplicate), and devices paired with it keep working.`) : null,
       h("label", { class: "field" }, "Laptop name", name),
       btn,
       status
@@ -412,26 +516,15 @@ async function sessionsView(machineId: string, me: Me) {
 
   const list = h("div", { class: "list" }, h("p", { class: "muted" }, "Connecting securely…"));
   const convBox = h("div");
-  const unpair = h(
-    "button",
-    {
-      class: "ghost small",
-      onclick: async () => {
-        if (!confirm(`Forget the pairing with ${m.name} on this phone?`)) return;
-        await deletePairing(machineId);
-        location.hash = "#/";
-      },
-    },
-    "Unpair"
-  );
   mount(
     h(
       "div",
       { class: "page" },
-      h("header", { class: "bar" }, h("a", { class: "back", href: "#/" }, "‹"), h("h1", {}, m.name), h("span", { class: "spacer" }), h("a", { class: "new-btn", href: `#/m/${machineId}/new` }, h("button", { class: "small" }, "+ New")), unpair),
+      h("header", { class: "bar" }, h("a", { class: "back", href: "#/" }, "‹"), h("h1", {}, m.name), h("span", { class: "spacer" }), h("a", { class: "new-btn", href: `#/m/${machineId}/new` }, h("button", { class: "small" }, "+ New"))),
       h("h2", { class: "section-title" }, "Live sessions"),
       list,
       convBox,
+      laptopSettings(machineId, m.name, true),
       h("footer", { class: "muted small foot" }, "🔒 end-to-end encrypted · start sessions on the laptop with ", h("code", {}, "ra <command>"))
     )
   );
@@ -460,7 +553,11 @@ async function sessionsView(machineId: string, me: Me) {
       },
       close: (code, reason) => {
         if (stopped) return;
-        if (code === 4403) return list.replaceChildren(errorBox("The laptop doesn't recognise this phone any more. Unpair and run `ra pair` again."));
+        if (code === 4403) {
+          const again = h("button", { class: "primary" }, "Pair this device again");
+          again.onclick = async () => { await deletePairing(machineId); route(); };
+          return list.replaceChildren(errorBox("The laptop doesn't recognise this device any more (its pairing was removed)."), again);
+        }
         if (code === 4410) return list.replaceChildren(errorBox("This laptop was removed from your account."));
         if (code === 4423) list.replaceChildren(errorBox("Locked from the laptop (run `ra unlock` there)."));
         else list.replaceChildren(h("p", { class: "muted" }, reason === "laptop offline" ? "Laptop went offline. Waiting…" : "Reconnecting…"));
@@ -523,6 +620,15 @@ function addLaptopView(me: Me) {
   const expiry = h("p", { class: "muted small" });
   const status = h("div", { class: "card", style: "margin-top:14px" }, h("p", { class: "muted" }, "Waiting for your laptop…"));
   const again = h("button", { class: "ghost small" }, "New code");
+  const laptopName = h("input", { placeholder: "Leave blank to use the laptop's own name", maxLength: 60, "aria-label": "Laptop name" });
+  const deviceName = h("input", { value: defaultDeviceName(), maxLength: 40, "aria-label": "This device's name" });
+  const createBtn = h("button", { class: "primary wide" }, "Create install commands");
+  const commands = h("div", { class: "hidden" });
+  // Generated HERE and appended to the commands locally: the relay never sees it. The laptop uses it
+  // to pair with this browser automatically, the same way a QR code would.
+  let token: { pid: string; secret: string } | null = null;
+  let code = "";
+  let pairing = false;
   let expiresAt = 0;
   let timer = 0;
   let tick = 0;
@@ -584,9 +690,12 @@ function addLaptopView(me: Me) {
   const create = async () => {
     quick.copy.disabled = source.copy.disabled = true;
     try {
-      const r = await api<{ code: string; command: string; sourceCommand: string; expiresInSeconds: number }>("/api/link/invite", {});
-      quick.set(r.command);
-      source.set(r.sourceCommand);
+      const r = await api<{ code: string; command: string; sourceCommand: string; expiresInSeconds: number }>("/api/link/invite", { name: laptopName.value.trim() });
+      token = { pid: randomB64u(9), secret: randomB64u(32) };
+      code = r.code;
+      const t = `${token.pid}.${token.secret}`;
+      quick.set(`${r.command} ${t}`);
+      source.set(`${r.sourceCommand} ${t}`);
       quick.copy.textContent = "Copy quick install command";
       source.copy.textContent = "Copy source install command";
       expiresAt = Date.now() + r.expiresInSeconds * 1000;
@@ -607,14 +716,45 @@ function addLaptopView(me: Me) {
     if (stopped) return;
     try {
       const now = await api<Me>("/api/me", undefined, { passive: true });
-      const added = (now.machines ?? []).find((m) => !known.has(m.id));
-      if (added) {
-        status.replaceChildren(
-          h("p", {}, h("strong", {}, `✓ ${added.name} is linked${added.online ? " and connected" : ""}.`)),
-          h("p", { class: "muted small" }, "Last step: scan the QR code shown in that laptop's terminal with this phone, to pair it."),
-          h("a", { href: "#/" }, "Go to my laptops ›")
-        );
+      // A reinstall on a laptop that's already listed keeps its entry: ask which laptop used our code.
+      const used = code ? (await api<{ machineId: string | null }>(`/api/link/invite-status?code=${encodeURIComponent(code)}`, undefined, { passive: true }).catch(() => null))?.machineId : null;
+      const added = (now.machines ?? []).find((m) => (used ? m.id === used : !known.has(m.id)));
+      if (added && token && !pairing && added.online && (await getPairing(added.id))) {
+        // Already paired with it (same laptop, reinstalled): nothing to do.
+        status.replaceChildren(h("p", {}, h("strong", {}, `✓ ${added.name} is linked and this device is paired.`)), h("a", { href: `#/m/${added.id}` }, h("button", { class: "primary" }, `Open ${added.name} ›`)));
+        return;
       }
+      if (added && token && !pairing && added.online) {
+        pairing = true;
+        const tok = token;
+        status.replaceChildren(h("p", {}, h("strong", {}, `✓ ${added.name} is linked.`)), h("p", { class: "muted" }, "Pairing this device…"));
+        // The laptop registers our token right after it connects; retry briefly until it has.
+        let last: unknown = null;
+        for (let i = 0; i < 36 && !stopped; i++) {
+          try {
+            await pair(
+              { machineId: added.id, machinePub: "", pid: tok.pid, secret: tok.secret, machineName: added.name },
+              deviceName.value.trim() || defaultDeviceName(),
+              (t) => status.replaceChildren(h("p", {}, h("strong", {}, `✓ ${added.name} is linked.`)), h("p", { class: "muted" }, t)),
+              () => tapToFinish(status, `✓ ${added.name} is linked. Last step: create this device's passkey.`)
+            );
+            last = null;
+            break;
+          } catch (e) {
+            last = e;
+            if (/NotAllowed|not allowed|timed out|cancel|abort/i.test(String((e as Error)?.message ?? e))) break; // the person dismissed the fingerprint prompt
+            await new Promise((r) => setTimeout(r, 5000));
+          }
+        }
+        if (stopped) return;
+        status.replaceChildren(
+          last
+            ? h("div", {}, h("p", {}, h("strong", {}, `✓ ${added.name} is linked.`)), h("p", { class: "muted" }, "This device couldn't pair automatically."), h("a", { href: `#/howto-pair/${added.id}` }, h("button", { class: "primary" }, "Pair this device")))
+            : h("div", {}, h("p", {}, h("strong", {}, `✓ ${added.name} is linked and this device is paired.`)), h("a", { href: `#/m/${added.id}` }, h("button", { class: "primary" }, `Open ${added.name} ›`)))
+        );
+        return;
+      }
+      if (added && !pairing) status.replaceChildren(h("p", {}, h("strong", {}, `✓ ${added.name} is linked`)), h("p", { class: "muted" }, "Waiting for it to connect…"));
     } catch {}
     if (!stopped) timer = window.setTimeout(poll, 3000);
   };
@@ -624,24 +764,35 @@ function addLaptopView(me: Me) {
       "div",
       { class: "page" },
       h("header", { class: "bar" }, h("a", { class: "back", href: "#/" }, "‹"), h("h1", {}, "Add a laptop")),
-      h("p", {}, "Pick one option, copy its command, and paste it into ", h("strong", {}, "Terminal"), " on the laptop (", h("strong", {}, "macOS or Linux"), ")."),
-      h("div", { class: "install-options" }, quick.card, source.card),
-      h("div", { style: "display:flex; gap:10px; align-items:center; margin:10px 0 0" }, expiry, h("span", { class: "spacer" }), again),
-      h(
-        "ol",
-        { class: "muted small", style: "padding-left:20px; line-height:1.6" },
-        h("li", {}, "The command installs remote-assistant and links the laptop to your account."),
-        h("li", {}, "It starts in the background and shows a QR code."),
-        h("li", {}, "Scan the QR code with this phone to pair. Done.")
-      ),
+      h("label", { class: "field" }, "Laptop name", laptopName),
+      h("label", { class: "field" }, "This device's name (it pairs automatically)", deviceName),
+      createBtn,
+      commands,
       status,
       h("p", { class: "muted small", style: "margin-top:16px" }, "The code works once and only for your account. Only run commands you created yourself. Already installed? Run ra setup on the laptop.")
     )
   );
-  create();
+  commands.append(
+    h("p", { style: "margin-top:14px" }, "Pick one option, copy its command, and paste it into ", h("strong", {}, "Terminal"), " on the laptop (", h("strong", {}, "macOS or Linux"), ")."),
+    h("div", { class: "install-options" }, quick.card, source.card),
+    h("div", { style: "display:flex; gap:10px; align-items:center; margin:10px 0 0" }, expiry, h("span", { class: "spacer" }), again),
+    h(
+      "ol",
+      { class: "muted small", style: "padding-left:20px; line-height:1.6" },
+      h("li", {}, "The command installs remote-assistant and links the laptop to your account."),
+      h("li", {}, "Keep this page open: this device pairs with the laptop automatically (you'll confirm with your fingerprint)."),
+      h("li", {}, "To add another phone later, open the laptop on that phone and tap “Pair this device”.")
+    )
+  );
+  createBtn.onclick = async () => {
+    createBtn.disabled = laptopName.disabled = deviceName.disabled = true;
+    commands.classList.remove("hidden");
+    createBtn.classList.add("hidden");
+    await create();
+    poll();
+  };
   countdown();
   tick = window.setInterval(countdown, 1000);
-  poll();
   teardown = () => {
     stopped = true;
     clearTimeout(timer);

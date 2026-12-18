@@ -10,7 +10,7 @@
   "scripts": {
     "build": "tsc -p . && chmod +x dist/cli.js && vite build",
     "build:server": "tsc -p . && chmod +x dist/cli.js",
-    "test": "npm run build && node test/crypto.mjs && node test/integrations.mjs && node test/core.mjs",
+    "test": "npm run build && node test/crypto.mjs && node test/integrations.mjs && node test/core.mjs && node test/link.mjs",
     "typecheck": "tsc -p . --noEmit && tsc -p web --noEmit",
     "postinstall": "node -e \"const fs=require('fs'),p=require('path'),d='node_modules/node-pty/prebuilds';if(fs.existsSync(d))for(const x of fs.readdirSync(d)){const f=p.join(d,x,'spawn-helper');if(fs.existsSync(f))fs.chmodSync(f,0o755)}\"",
     "relay:dev": "npm run build:web && cd relay && npx wrangler dev",

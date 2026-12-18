@@ -1,6 +1,6 @@
 // The one-line installer, end to end, as a new user would do it — nothing preinstalled:
 //   website sign-up → "Add a laptop" → run the command (macOS, throwaway HOME, PATH without
-//   Homebrew/Node) → linked + connected → pair by QR → "You're set up";
+//   Homebrew/Node) → linked + connected → this browser pairs automatically → "You're set up";
 //   the same command on Debian (Docker); a reused code; a tampered download; `ra update`.
 // Needs: build/release/ra-darwin-arm64.tar.gz and ra-linux-arm64.tar.gz (scripts/build-bundle.sh),
 // Google Chrome, Docker. Run: node test/install-e2e.mjs
@@ -73,9 +73,13 @@ try {
   await b.click("button.primary", "Verify code");
   await waitFor(async () => (await b.text()).includes("Laptops"), 20000);
   await b.click("a[href='#/add'] button");
+  await waitFor(async () => (await b.text()).includes("Create install commands"));
+  await b.fill('input[aria-label="Laptop name"]', "Studio Mac");
+  await b.fill(`input[aria-label="This device's name"]`, "Test iPhone");
+  await b.click("button.primary", "Create install commands");
   const cmd = await waitFor(async () => { const t = await b.js("document.querySelector('pre.cmd')?.textContent ?? ''"); return t.startsWith("curl") ? t : null; });
-  const m = cmd?.match(/^curl -fsSL (http:\/\/localhost:\d+)\/install \| sh -s -- ([A-Z0-9]{5}-[A-Z0-9]{5})$/);
-  check(!!m, "website shows a one-line, personalised install command");
+  const m = cmd?.match(/^curl -fsSL (http:\/\/localhost:\d+)\/install \| sh -s -- ([A-Z0-9]{5}-[A-Z0-9]{5}) ([A-Za-z0-9_-]{12})\.([A-Za-z0-9_-]{43})$/);
+  check(!!m, "website shows a one-line, personalised install command (with this browser's pairing token)");
   check((await b.text()).includes("single-use code · expires in"), "…single use, with a countdown");
 
   // ---------- macOS: run it with nothing preinstalled ----------
@@ -85,20 +89,20 @@ try {
   check(!!(await waitFor(() => inst.out().includes("Linked to your account"), 60000)), "the pre-approved code links the laptop, no approval step");
   check(!!(await waitFor(() => inst.out().includes("Connected to the relay"), 60000)), "background daemon starts and connects");
   check(/tmux 3\.8a.*\(bundled\)/.test(inst.out()), "uses the bundled tmux");
-  check(await waitFor(async () => /is linked/.test(await b.text()), 20000), "the website notices the new laptop on its own");
-  const pairUrl = await waitFor(() => inst.out().match(/(http\S+#\/pair\?\S+)/)?.[1], 60000);
-  check(!!pairUrl, "setup shows the pairing QR (and link)");
-  await b.go(pairUrl);
-  await waitFor(async () => (await b.text()).includes("Pair with"));
-  await b.click("button", "Pair with");
-  check(!!(await waitFor(() => inst.out().includes("You're set up"), 30000)), "scanning the QR pairs the phone and setup finishes");
+  check(await waitFor(async () => /Studio Mac is linked/.test(await b.text()), 20000), "the website notices the new laptop on its own, with the name chosen there");
+  check(await waitFor(async () => (await b.text()).includes("Finish with fingerprint"), 60000), "…and pairs this browser automatically (one tap for the passkey)");
+  await b.click("button", "Finish with fingerprint");
+  check(await waitFor(async () => (await b.text()).includes("is linked and this device is paired"), 30000), "the website confirms: linked and paired");
+  check(!!(await waitFor(() => inst.out().includes("You're set up"), 30000)), "setup notices the automatic pairing and finishes");
   await inst.done;
+  check(!/#\/pair\?/.test(inst.out()), "no QR code or `ra pair` step was needed");
 
   const ra = path.join(home1, ".local/bin/ra");
   check(fs.lstatSync(ra).isSymbolicLink() && fs.readFileSync(path.join(home1, ".zshrc"), "utf8").includes("remote-assistant PATH"), "`ra` is in ~/.local/bin and on PATH for new terminals");
   const status = JSON.parse(execFileSync(ra, ["status"], { env: cleanEnv(home1), encoding: "utf8" }));
   check(status.cloud?.connected === true, "`ra status` from the installed command: connected");
   execFileSync(ra, ["run", "--name", "from-install", "--detach", "--", "sh", "-c", "sleep 60"], { env: cleanEnv(home1), cwd: home1 });
+  check(execFileSync(ra, ["devices"], { env: cleanEnv(home1), encoding: "utf8" }).includes("Test iPhone"), "the laptop lists the browser under the name chosen on the website");
   const machineId = JSON.parse(fs.readFileSync(path.join(home1, ".remote-assistant/cloud.json"), "utf8")).machineId;
   await b.go(`${R}/#/m/${machineId}`);
   check(await waitFor(async () => (await b.text()).includes("from-install"), 20000), "a session started with the installed `ra` shows on the phone");
@@ -131,7 +135,8 @@ try {
   const up = run(`${ra} update`, cleanEnv(home1));
   await up.done;
   check(/installed 0\.1\.1-test/.test(up.out()) && execFileSync(ra, ["version"], { env: cleanEnv(home1), encoding: "utf8" }).trim() === "0.1.1-test", "`ra update` verifies, installs and switches to the new version");
-  check(fs.existsSync(path.join(home1, ".remote-assistant/app/versions/0.1.0")), "…keeping the previous version for rollback");
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
+  check(fs.existsSync(path.join(home1, `.remote-assistant/app/versions/${pkgVersion}`)), "…keeping the previous version for rollback");
   check(!!(await waitFor(() => { try { return JSON.parse(execFileSync(ra, ["status"], { env: cleanEnv(home1), encoding: "utf8" })).cloud?.connected; } catch { return false; } }, 20000)), "…and the daemon comes back on the new version");
 
   // ---------- Linux (Debian in Docker): the same one-liner ----------
@@ -160,7 +165,7 @@ try {
   for (const h of homes) killDaemon(h);
   for (const p of procs) try { p.kill(); } catch {}
   try { execFileSync(path.join(ROOT, "build/tmux-darwin-arm64/tmux"), ["-L", SOCK, "kill-server"], { stdio: "ignore" }); } catch {}
-  b?.close();
+  await b?.close();
   relay?.proc.kill();
   server?.close();
   await sleep(300);

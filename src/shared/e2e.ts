@@ -189,3 +189,38 @@ export async function machineRespond(
   const channel = await deriveChannel("machine", ikm, await transcriptOf(machine.pub, devicePub, hello.e, f, hello.n, n));
   return { reply: { t: "hello-ok", f, n, c: await channel.seal({ t: "confirm" }) }, channel };
 }
+
+// ---------- pairing approved on the laptop's screen (no QR) ----------
+// 1. phone → laptop: commit = H(dpub, nP)        (phone locks in its nonce before seeing the laptop's)
+// 2. laptop → phone: Mpub, nM
+// 3. phone → laptop: dpub, nP                    (laptop checks the commitment)
+// 4. both show code = SAS(Mpub, dpub, nM, nP); a person compares them and approves on the laptop.
+// A relay that swaps keys would need the two codes to match, and the commitment stops it from
+// grinding nonces until they do: one try, one-in-a-million chance, and a visible prompt on the laptop.
+// After approval both derive a shared pairing key from DH(D, M) to authenticate the rest.
+
+/** Phone side, step 1. */
+export async function repairCommit(devicePub: string): Promise<{ nP: string; commit: string }> {
+  const nP = randomB64u(16);
+  return { nP, commit: b64u(await sha256(frame(LABEL, "commit", devicePub, nP))) };
+}
+
+export async function repairCommitOk(commit: unknown, devicePub: string, nP: string): Promise<boolean> {
+  if (typeof commit !== "string") return false;
+  return equalBytes(unb64u(commit), await sha256(frame(LABEL, "commit", devicePub, nP)));
+}
+
+/** The 6-digit code both screens show. */
+export async function repairCode(machinePub: string, devicePub: string, nM: string, nP: string): Promise<string> {
+  const h = await sha256(frame(LABEL, "sas", machinePub, devicePub, nM, nP));
+  const n = ((h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3]) >>> 0;
+  return String(n % 1_000_000).padStart(6, "0");
+}
+
+/** Shared secret for authenticating the rest of an approved pairing (usable with pairMac). */
+export async function repairKey(priv: CryptoKey, otherPub: string, machinePub: string, devicePub: string, nM: string, nP: string): Promise<string> {
+  const shared = await dh(priv, await importPublic(otherPub));
+  const base = await subtle.importKey("raw", shared, "HKDF", false, ["deriveBits"]);
+  const salt = await sha256(frame(LABEL, "repair", machinePub, devicePub, nM, nP));
+  return b64u(await subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info: enc.encode("repair-key") }, base, 256));
+}

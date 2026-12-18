@@ -42,6 +42,20 @@ export function saveCloud(c: CloudConfig) {
   writePrivate(cloudPaths.config, JSON.stringify(c, null, 2));
 }
 
+/**
+ * Copies the current link and paired phones to ~/.remote-assistant/backups/<time>/ before they're
+ * replaced. Returns that folder, or null if there was nothing to back up.
+ */
+export function backupCloud(): string | null {
+  const files = [cloudPaths.config, cloudPaths.devices].filter((f) => fs.existsSync(f));
+  if (!files.length) return null;
+  const dir = path.join(paths.home, "backups", new Date().toISOString().replace(/[:.]/g, "-"));
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const f of files) fs.copyFileSync(f, path.join(dir, path.basename(f)));
+  for (const f of fs.readdirSync(dir)) fs.chmodSync(path.join(dir, f), 0o600);
+  return dir;
+}
+
 export function removeCloud() {
   for (const f of [cloudPaths.config, cloudPaths.devices]) try { fs.unlinkSync(f); } catch {}
 }
