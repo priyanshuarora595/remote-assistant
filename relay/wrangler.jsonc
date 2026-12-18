@@ -1,0 +1,22 @@
+{
+  // remote-assistant relay — runs on Cloudflare's free Workers plan.
+  "name": "ra-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "DIRECTORY", "class_name": "Directory" },
+      { "name": "MACHINE", "class_name": "Machine" }
+    ]
+  },
+  // SQLite-backed Durable Objects are available on the free plan.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Directory", "Machine"] }],
+  "observability": { "enabled": false }
+}

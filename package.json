@@ -1,0 +1,42 @@
+{
+  "name": "remote-assistant",
+  "version": "0.1.0",
+  "description": "Watch and control terminal sessions (Claude Code, Codex, Gemini, any CLI) on your laptop from your phone, through an end-to-end encrypted relay.",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "ra": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p . && chmod +x dist/cli.js && vite build",
+    "build:server": "tsc -p . && chmod +x dist/cli.js",
+    "test": "npm run build && node test/crypto.mjs && node test/integrations.mjs && node test/core.mjs",
+    "typecheck": "tsc -p . --noEmit && tsc -p web --noEmit",
+    "postinstall": "node -e \"const fs=require('fs'),p=require('path'),d='node_modules/node-pty/prebuilds';if(fs.existsSync(d))for(const x of fs.readdirSync(d)){const f=p.join(d,x,'spawn-helper');if(fs.existsSync(f))fs.chmodSync(f,0o755)}\"",
+    "relay:dev": "npm run build:web && cd relay && npx wrangler dev",
+    "relay:deploy": "npm run build:web && cd relay && npx wrangler deploy",
+    "test:browser": "npm run build && node test/cloud-e2e.mjs && node test/account-e2e.mjs && node test/smtp-e2e.mjs",
+    "build:web": "vite build"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "^14.1.0",
+    "fastify": "^5.12.8",
+    "node-pty": "^1.1.0",
+    "qrcode-terminal": "^0.12.0",
+    "ws": "^8.23.3"
+  },
+  "devDependencies": {
+    "@simplewebauthn/browser": "^14.0.0",
+    "@types/node": "^26.6.11",
+    "@types/qrcode-terminal": "^0.12.2",
+    "@types/ws": "^8.18.2",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}

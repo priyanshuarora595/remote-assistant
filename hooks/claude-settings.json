@@ -1,0 +1,6 @@
+{
+  "hooks": {
+    "Notification": [{ "hooks": [{ "type": "command", "command": "ra notify" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "ra notify" }] }]
+  }
+}

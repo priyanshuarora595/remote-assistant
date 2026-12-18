@@ -1,0 +1,2 @@
+# Add to ~/.codex/config.toml — Codex calls this with a JSON payload when a turn completes.
+notify = ["ra", "notify"]
