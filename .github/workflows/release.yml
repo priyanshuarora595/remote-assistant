@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   macos:
-    runs-on: macos-14 # Apple Silicon; the Intel build is cross-compiled
+    runs-on: macos-latest # Apple Silicon; the Intel build is cross-compiled
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

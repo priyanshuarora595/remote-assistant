@@ -1,6 +1,6 @@
 {
   "name": "remote-assistant",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Watch and control terminal sessions (Claude Code, Codex, Gemini, any CLI) on your laptop from your phone, through an end-to-end encrypted relay.",
   "type": "module",
   "private": true,
