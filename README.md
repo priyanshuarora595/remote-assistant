@@ -33,7 +33,7 @@ Phone (web app)  ──►  Relay (your Cloudflare Worker, free)  ◄──  Lap
 **2. Each laptop (about 5 minutes):**
 
 ```bash
-git clone <this repo> remote-assistant && cd remote-assistant
+git clone https://github.com/priyanshuarora595/remote-assistant.git && cd remote-assistant
 ./install.sh                     # installs, builds, puts `ra` on PATH, starts `ra setup`
 ```
 
